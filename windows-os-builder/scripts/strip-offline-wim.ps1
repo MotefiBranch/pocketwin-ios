@@ -107,17 +107,22 @@ if ($PSCmdlet.ShouldProcess($WimPath, "Mount, strip, inject PocketWinShell, and 
     try {
         $ErrorActionPreference = "Continue"
 
-        Write-Host "[PocketWin] Removing provisioned Appx bloat..."
+        Write-Host "[PocketWin] Removing consumer Appx bloat (allowlist - never OOBE/shell)..."
+        # Allowlist, not a keep-list. Removing every package except a few killed OOBE outright
+        # ("Windows could not configure one or more system components") because packages such as
+        # CloudExperienceHost and OOBENetworkConnectionFlow are part of setup itself. Only these
+        # explicitly named consumer apps are safe to drop.
+        $removePattern = "Microsoft\.Xbox|Microsoft\.Bing|Microsoft\.Zune|" +
+            "Microsoft\.MicrosoftSolitaireCollection|Microsoft\.MicrosoftOfficeHub|" +
+            "Microsoft\.GetHelp|Microsoft\.Getstarted|Microsoft\.SkypeApp|" +
+            "Microsoft\.YourPhone|Microsoft\.WindowsMaps|Microsoft\.WindowsFeedbackHub|" +
+            "Microsoft\.MixedReality\.Portal|Microsoft\.OneConnect|Microsoft\.People|" +
+            "Microsoft\.WindowsAlarms|Microsoft\.WindowsCamera|Microsoft\.WindowsCommunicationsApps"
         $appxLines = & dism /Image:"$MountDir" /Get-ProvisionedAppxPackages | Select-String "PackageName :"
         foreach ($line in @($appxLines)) {
             if (-not $line) { continue }
             $pkg = ($line.ToString() -split ":")[1].Trim()
-            # Never remove the shell or the framework packages: doing so makes OOBE fail with
-            # "Windows could not configure one or more system components." Apps (Weather, Xbox,
-            # Solitaire...) still go; the shell does not.
-            $keep = "VCLibs|DesktopAppInstaller|UI\.Xaml|NET\.Native|ShellExperienceHost|" +
-                    "StartMenuExperienceHost|Windows\.Search|SecHealthUI|Client\.WebExperience"
-            if ($pkg -and $pkg -notmatch $keep) {
+            if ($pkg -and $pkg -match $removePattern) {
                 & dism /Image:"$MountDir" /Remove-ProvisionedAppxPackage /PackageName:"$pkg" | Out-Null
             }
         }
