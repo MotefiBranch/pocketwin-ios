@@ -31,6 +31,9 @@ param(
 
     [string]$GuestErrorLog = "H:\pw-build\qemu-guest-errors.log",
 
+    # cpu_reset/int are what identify a silent guest reset (triple fault) versus a Windows bugcheck.
+    [string]$DebugItems = "guest_errors,int,cpu_reset",
+
     [ValidateSet("std", "qxl", "virtio", "none")]
     [string]$Vga = "std",
 
@@ -90,7 +93,7 @@ $qemuArgs = @(
 )
 
 if ($GuestErrorLog) {
-    $qemuArgs += @("-d", "guest_errors", "-D", $GuestErrorLog)
+    $qemuArgs += @("-d", $DebugItems, "-D", $GuestErrorLog)
 }
 
 switch ($Display) {
