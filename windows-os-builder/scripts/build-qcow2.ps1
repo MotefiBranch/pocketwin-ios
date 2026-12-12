@@ -60,6 +60,7 @@ if (-not ("IsoWriter" -as [type])) {
 $fsi = New-Object -ComObject IMAPI2FS.MsftFileSystemImage
 $fsi.FileSystemsToCreate = 4 # FsiFileSystemUDF (required for >2GB / Windows setup ISO compatibility)
 $fsi.UDFRevision = 0x102     # UDF 1.02
+$fsi.FreeMediaBlocks = 0     # Unlimited ISO size (avoid default 650MB CD limit)
 $fsi.VolumeName = "POCKETWIN_OS"
 
 $bootStream = New-Object -ComObject ADODB.Stream
@@ -81,8 +82,8 @@ $bootStream.Close()
 Write-Host "[PocketWin] Bootable ISO created: $OutIsoFull ($((Get-Item $OutIsoFull).Length) bytes)"
 
 $qemuImg = Get-Command qemu-img -ErrorAction SilentlyContinue
-if (-not $qemuImg -and (Test-Path "C:\Program Files\qemu\qemu-img.exe")) {
-    $qemuImg = Get-Command "C:\Program Files\qemu\qemu-img.exe"
+foreach ($candidate in @("C:\Program Files\qemu\qemu-img.exe", "E:\QEMU\qemu-img.exe")) {
+    if (-not $qemuImg -and (Test-Path $candidate)) { $qemuImg = Get-Command $candidate }
 }
 if ($qemuImg) {
     if (-not (Test-Path $OutQcow2Full)) {
@@ -90,19 +91,20 @@ if ($qemuImg) {
         & $qemuImg.Source create -f qcow2 "$OutQcow2Full" $DiskSize
     }
     $qemuSys = Get-Command qemu-system-x86_64 -ErrorAction SilentlyContinue
-    if (-not $qemuSys -and (Test-Path "C:\Program Files\qemu\qemu-system-x86_64.exe")) {
-        $qemuSys = Get-Command "C:\Program Files\qemu\qemu-system-x86_64.exe"
+    foreach ($candidate in @("C:\Program Files\qemu\qemu-system-x86_64.exe", "E:\QEMU\qemu-system-x86_64.exe")) {
+        if (-not $qemuSys -and (Test-Path $candidate)) { $qemuSys = Get-Command $candidate }
     }
     if ($LaunchQemu -and $qemuSys) {
-        Write-Host "[PocketWin] Booting unattended Windows install in QEMU..."
+        Write-Host "[PocketWin] Booting unattended Windows install in QEMU (WHPX accelerated)..."
         & $qemuSys.Source `
+            -accel whpx `
             -machine q35 `
             -m 4096 `
             -smp 4 `
             -drive "id=disk0,if=none,file=$OutQcow2Full,format=qcow2" `
             -device "ide-hd,drive=disk0,bus=ide.0" `
             -cdrom "$OutIsoFull" `
-            -boot d `
+            -boot order=dc `
             -vga std `
             -netdev user,id=net0 `
             -device e1000,netdev=net0

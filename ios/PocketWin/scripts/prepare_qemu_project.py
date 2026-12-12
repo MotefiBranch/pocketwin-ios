@@ -1,8 +1,6 @@
 import glob
 import os
 import shutil
-import subprocess
-import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SYSROOT = os.path.join(ROOT, "Sysroot")
@@ -24,6 +22,71 @@ SKIP_FRAMEWORKS = {
     "dxmt-native.framework",
     "vulkan_kosmickrisp.framework",
 }
+# Frameworks directly referenced at link time by CocoaSpiceNoUsb / GStreamer plugins;
+# all other kept Sysroot frameworks (including GLESv2/EGL/qemu-x86_64-softmmu) are embedded only (link: false).
+DIRECT_LINK_FRAMEWORKS = {
+    "glib-2.0.0.framework",
+    "gio-2.0.0.framework",
+    "gobject-2.0.0.framework",
+    "gmodule-2.0.0.framework",
+    "gthread-2.0.0.framework",
+    "intl.8.framework",
+    "iconv.2.framework",
+    "ffi.8.framework",
+    "json-glib-1.0.0.framework",
+    "spice-client-glib-2.0.8.framework",
+    "spice-server.1.framework",
+    "pixman-1.0.framework",
+    "jpeg.62.framework",
+    "png16.16.framework",
+    "zstd.1.framework",
+    "opus.0.framework",
+    "ssl.1.1.framework",
+    "crypto.1.1.framework",
+    "gpg-error.0.framework",
+    "gcrypt.20.framework",
+    "slirp.0.framework",
+    "phodav-3.0.0.framework",
+    "soup-3.0.0.framework",
+    "gstreamer-1.0.0.framework",
+    "gstapp-1.0.0.framework",
+    "gstaudio-1.0.0.framework",
+    "gstbase-1.0.0.framework",
+    "gstcontroller-1.0.0.framework",
+    "gstfft-1.0.0.framework",
+    "gstnet-1.0.0.framework",
+    "gstpbutils-1.0.0.framework",
+    "gstriff-1.0.0.framework",
+    "gstrtp-1.0.0.framework",
+    "gstsdp-1.0.0.framework",
+    "gsttag-1.0.0.framework",
+    "gstvideo-1.0.0.framework",
+    "gstrtsp-1.0.0.framework",
+    "gstallocators-1.0.0.framework",
+    "gstcheck-1.0.0.framework",
+}
+# GStreamer plugin static archives (not the core libraries which are linked as .frameworks above)
+GST_PLUGIN_NAMES = {
+    "libgstautodetect.a",
+    "libgstaudiotestsrc.a",
+    "libgstvideoconvert.a",
+    "libgstaudioconvert.a",
+    "libgstvideoscale.a",
+    "libgstvolume.a",
+    "libgstcoreelements.a",
+    "libgstvideorate.a",
+    "libgstjpeg.a",
+    "libgstaudioresample.a",
+    "libgstplayback.a",
+    "libgstadder.a",
+    "libgstaudiorate.a",
+    "libgstvideofilter.a",
+    "libgstapp.a",
+    "libgstgio.a",
+    "libgsttypefindfunctions.a",
+    "libgstvideotestsrc.a",
+    "libgstosxaudio.a",
+}
 
 def prune_sysroot():
     if not os.path.isdir(FRAMEWORKS_DIR):
@@ -43,16 +106,17 @@ def generate_spec():
         f for f in os.listdir(FRAMEWORKS_DIR)
         if f.endswith(".framework") and os.path.isdir(os.path.join(FRAMEWORKS_DIR, f))
     )
-    # qemu-x86_64-softmmu is loaded dynamically via dlopen at runtime, so embed it without direct link errors if static/bundle
     dep_lines = []
     for fw in frameworks:
-        is_dlopen_only = fw in KEEP_QEMU_FRAMEWORKS
         dep_lines.append(f"      - framework: Sysroot/Frameworks/{fw}")
         dep_lines.append("        embed: true")
-        if is_dlopen_only:
+        if fw not in DIRECT_LINK_FRAMEWORKS:
             dep_lines.append("        link: false")
 
-    gst_libs = sorted(glob.glob(os.path.join(LIB_DIR, "libgst*.a")))
+    gst_libs = sorted(
+        p for p in glob.glob(os.path.join(LIB_DIR, "libgst*.a"))
+        if os.path.basename(p) in GST_PLUGIN_NAMES
+    )
     ld_lines = []
     for lib_path in gst_libs:
         lib_file = os.path.basename(lib_path)
