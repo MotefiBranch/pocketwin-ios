@@ -1,3 +1,7 @@
+# Secrets & local downloads
+.env
+*.opdownload
+
 # Build outputs & temp objects
 *.obj
 *.pdb
