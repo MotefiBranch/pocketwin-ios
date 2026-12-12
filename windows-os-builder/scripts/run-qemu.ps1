@@ -58,7 +58,9 @@ $qemuArgs = @(
     "-cpu", $cpuArg,
     "-m", "$MemoryMB",
     "-smp", "$Cpus,sockets=1,cores=$Cpus",
-    "-drive", "id=disk0,if=none,file=$Disk,format=qcow2,cache=writeback,discard=unmap",
+    # No discard=unmap: Windows Setup's TRIM storm deadlocks qcow2 metadata updates
+    # (observed: install frozen at 83% with the guest spinning).
+    "-drive", "id=disk0,if=none,file=$Disk,format=qcow2,cache=writeback",
     "-device", "ide-hd,drive=disk0,bus=ide.0",
     "-netdev", "user,id=net0",
     "-device", "e1000,netdev=net0",

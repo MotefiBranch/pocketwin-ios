@@ -58,7 +58,7 @@ enum QEMUCommandLineBuilder {
             "-cpu", "max",
             "-m", "\(config.memoryMB)M",
             "-smp", "\(cores),sockets=1,cores=\(cores)",
-            "-drive", "id=disk0,if=none,file=\(config.baseImageURL.path),format=qcow2,cache=writeback,discard=unmap",
+            "-drive", "id=disk0,if=none,file=\(config.baseImageURL.path),format=qcow2,cache=writeback",
             "-device", "ide-hd,drive=disk0,bus=ide.0",
             "-netdev", "user,id=net0",
             "-device", "e1000,netdev=net0",
