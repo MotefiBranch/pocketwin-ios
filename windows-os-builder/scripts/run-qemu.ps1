@@ -31,8 +31,10 @@ param(
 
     [string]$GuestErrorLog = "H:\pw-build\qemu-guest-errors.log",
 
-    # cpu_reset/int are what identify a silent guest reset (triple fault) versus a Windows bugcheck.
-    [string]$DebugItems = "guest_errors,int,cpu_reset",
+    # Default to guest_errors only: `int` logs every interrupt with a register dump and will
+    # balloon into gigabytes on a long run. Pass -DebugItems "guest_errors,int,cpu_reset" to
+    # diagnose a silent reset on a short run.
+    [string]$DebugItems = "guest_errors",
 
     [ValidateSet("std", "qxl", "virtio", "none")]
     [string]$Vga = "std",
@@ -109,7 +111,8 @@ if ($Mode -eq "install") {
     $qemuArgs += @("-cdrom", $Iso, "-boot", "order=cd")
     Write-Host "[PocketWin] Installing from $Iso into $Disk (accel=$Accel)"
 } else {
-    $qemuArgs += @("-no-reboot")
+    # No -no-reboot: a freshly applied image reboots once to finish `specialize`, and again
+    # after OOBE. Killing the VM on the first reset leaves the install half-configured.
     Write-Host "[PocketWin] Booting $Disk (accel=$Accel)"
 }
 
