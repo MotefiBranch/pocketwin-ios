@@ -21,6 +21,10 @@ param(
     [string]$Disk = "H:\pw-build\pocketwin-base.qcow2",
     [string]$Iso = "H:\pw-build\pocketwin-stripped.iso",
 
+    # Optional second CD. Windows Setup scans every drive root for Autounattend.xml, so this
+    # lets us install from an untouched ISO while still applying our answer file.
+    [string]$Iso2 = "",
+
     [int]$MemoryMB = 4096,
     [int]$Cpus = 4,
     [ValidateSet("whpx", "tcg")]
@@ -38,6 +42,9 @@ param(
 
     [ValidateSet("std", "qxl", "virtio", "none")]
     [string]$Vga = "std",
+
+    # A missing NIC isolates network-stack driver faults during `specialize`.
+    [switch]$NoNic,
 
     [ValidateSet("window", "spice", "none")]
     [string]$Display = "window",
@@ -85,14 +92,16 @@ $qemuArgs = @(
     "-m", "$MemoryMB",
     "-smp", "$Cpus,sockets=1,cores=$Cpus"
 ) + $storageArgs + @(
-    "-netdev", "user,id=net0",
-    "-device", "e1000,netdev=net0",
     # std (Bochs VBE) has an inbox Windows driver. QXL has none in the guest, so WinPE
     # falls back to QXL's partial VGA compat, which renders black during Setup.
     "-vga", $Vga,
     "-rtc", "base=localtime",
     "-qmp", "tcp:127.0.0.1:$QmpPort,server=on,wait=off"
 )
+
+if (-not $NoNic) {
+    $qemuArgs += @("-netdev", "user,id=net0", "-device", "e1000,netdev=net0")
+}
 
 if ($GuestErrorLog) {
     $qemuArgs += @("-d", $DebugItems, "-D", $GuestErrorLog)
@@ -109,6 +118,10 @@ if ($Mode -eq "install") {
     # order=cd (not once=d): after Setup's reboot the CD prompt times out and SeaBIOS falls
     # through to the hard disk, so a half-installed disk is retried instead of dead-ending.
     $qemuArgs += @("-cdrom", $Iso, "-boot", "order=cd")
+    if ($Iso2 -and (Test-Path $Iso2)) {
+        # Second CD: answer-file media only, never booted.
+        $qemuArgs += @("-drive", "file=$Iso2,media=cdrom,readonly=on")
+    }
     Write-Host "[PocketWin] Installing from $Iso into $Disk (accel=$Accel)"
 } else {
     # No -no-reboot: a freshly applied image reboots once to finish `specialize`, and again

@@ -19,6 +19,8 @@ import sys
 import time
 import zlib
 
+import qcode
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 RUNNER = REPO / "windows-os-builder" / "scripts" / "run-qemu.ps1"
 SHOTS = pathlib.Path("H:/pw-build/shots")
@@ -109,16 +111,22 @@ def main() -> int:
     ap.add_argument("--mode", choices=["install", "run"], default="run")
     ap.add_argument("--disk", default="H:\\pw-build\\pocketwin-base.qcow2")
     ap.add_argument("--iso", default="H:\\pw-build\\pocketwin-stripped.iso")
+    ap.add_argument("--iso2", default="", help="extra CD-ROM (answer-file media)")
     ap.add_argument("--memory", type=int, default=4096)
     ap.add_argument("--cpus", type=int, default=4)
     ap.add_argument("--accel", default="whpx")
     ap.add_argument("--machine", default="q35", choices=["pc", "q35"])
     ap.add_argument("--vga", default="std", choices=["std", "qxl", "virtio", "none"])
+    ap.add_argument("--no-nic", action="store_true")
     ap.add_argument("--qmp-port", type=int, default=4444)
     ap.add_argument("--minutes", type=float, default=30)
     ap.add_argument("--shot-interval", type=float, default=30)
     ap.add_argument("--press-key-after", type=float, default=-1,
                     help="seconds after QMP connect to send Space (accepts the CD boot prompt)")
+    ap.add_argument("--send", action="append", default=[], metavar="SECS:CHORD",
+                    help="press a chord at this elapsed time, e.g. 150:shift+f10 (repeatable)")
+    ap.add_argument("--type", action="append", default=[], metavar="SECS:TEXT",
+                    help="type text into the guest at this elapsed time (repeatable)")
     args = ap.parse_args()
 
     SHOTS.mkdir(parents=True, exist_ok=True)
@@ -129,6 +137,10 @@ def main() -> int:
         "-Machine", args.machine, "-Vga", args.vga,
         "-Display", "none", "-QmpPort", str(args.qmp_port),
     ]
+    if args.no_nic:
+        ps.append("-NoNic")
+    if args.iso2:
+        ps += ["-Iso2", args.iso2]
     print("[driver] launching:", " ".join(ps), flush=True)
     proc = subprocess.Popen(ps, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
@@ -145,6 +157,17 @@ def main() -> int:
     shot_index = 0
     last_shot = 0.0
 
+    def parse_schedule(values):
+        """'SECS:payload' -> list of (seconds, payload) sorted by time."""
+        out = []
+        for raw in values:
+            secs, _, payload = raw.partition(":")
+            out.append((float(secs), payload))
+        return sorted(out)
+
+    sends = parse_schedule(args.send)
+    types = parse_schedule(args.type)
+
     while time.time() < deadline:
         if proc.poll() is not None:
             print(f"[driver] qemu exited with code {proc.returncode}", flush=True)
@@ -158,6 +181,22 @@ def main() -> int:
             except Exception as exc:
                 print(f"[driver] send-key failed: {exc}", flush=True)
             key_sent = True
+
+        if qmp:
+            while sends and elapsed >= sends[0][0]:
+                _, chord = sends.pop(0)
+                try:
+                    qcode.send_chord(qmp, chord)
+                    print(f"[driver] t={elapsed:.0f}s sent chord {chord}", flush=True)
+                except Exception as exc:
+                    print(f"[driver] send_chord {chord} failed: {exc}", flush=True)
+            while types and elapsed >= types[0][0]:
+                _, text = types.pop(0)
+                try:
+                    n = qcode.type_text(qmp, text)
+                    print(f"[driver] t={elapsed:.0f}s typed {n} chars", flush=True)
+                except Exception as exc:
+                    print(f"[driver] type failed: {exc}", flush=True)
 
         if qmp and elapsed - last_shot >= args.shot_interval:
             last_shot = elapsed
