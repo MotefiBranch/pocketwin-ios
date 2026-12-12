@@ -26,6 +26,11 @@ param(
     [ValidateSet("whpx", "tcg")]
     [string]$Accel = "whpx",
 
+    [ValidateSet("pc", "q35")]
+    [string]$Machine = "pc",
+
+    [string]$GuestErrorLog = "H:\pw-build\qemu-guest-errors.log",
+
     [ValidateSet("window", "spice", "none")]
     [string]$Display = "window",
     [int]$SpicePort = 5930,
@@ -52,16 +57,26 @@ if ($Accel -eq "whpx") {
     $cpuArg = "max"
 }
 
+# i440fx + plain IDE is the most-tested Windows-install path; q35 is available for parity checks.
+if ($Machine -eq "pc") {
+    $storageArgs = @(
+        # No discard=unmap: Windows Setup's TRIM storm deadlocks qcow2 metadata updates.
+        "-drive", "file=$Disk,format=qcow2,if=ide,media=disk,cache=writeback"
+    )
+} else {
+    $storageArgs = @(
+        "-drive", "id=disk0,if=none,file=$Disk,format=qcow2,cache=writeback",
+        "-device", "ide-hd,drive=disk0,bus=ide.0"
+    )
+}
+
 $qemuArgs = @(
-    "-machine", "q35",
+    "-machine", $Machine,
     "-accel", $accelArg,
     "-cpu", $cpuArg,
     "-m", "$MemoryMB",
-    "-smp", "$Cpus,sockets=1,cores=$Cpus",
-    # No discard=unmap: Windows Setup's TRIM storm deadlocks qcow2 metadata updates
-    # (observed: install frozen at 83% with the guest spinning).
-    "-drive", "id=disk0,if=none,file=$Disk,format=qcow2,cache=writeback",
-    "-device", "ide-hd,drive=disk0,bus=ide.0",
+    "-smp", "$Cpus,sockets=1,cores=$Cpus"
+) + $storageArgs + @(
     "-netdev", "user,id=net0",
     "-device", "e1000,netdev=net0",
     "-vga", "qxl",
@@ -72,6 +87,10 @@ $qemuArgs = @(
     "-qmp", "tcp:127.0.0.1:$QmpPort,server=on,wait=off"
 )
 
+if ($GuestErrorLog) {
+    $qemuArgs += @("-d", "guest_errors", "-D", $GuestErrorLog)
+}
+
 switch ($Display) {
     "window" { }
     "none"   { $qemuArgs += @("-display", "none") }
@@ -80,8 +99,9 @@ switch ($Display) {
 
 if ($Mode -eq "install") {
     if (-not (Test-Path $Iso)) { throw "ISO not found: $Iso" }
-    # once=d: only the first boot uses the CD; Setup's reboots fall through to the disk.
-    $qemuArgs += @("-cdrom", $Iso, "-boot", "once=d")
+    # order=cd (not once=d): after Setup's reboot the CD prompt times out and SeaBIOS falls
+    # through to the hard disk, so a half-installed disk is retried instead of dead-ending.
+    $qemuArgs += @("-cdrom", $Iso, "-boot", "order=cd")
     Write-Host "[PocketWin] Installing from $Iso into $Disk (accel=$Accel)"
 } else {
     $qemuArgs += @("-no-reboot")
