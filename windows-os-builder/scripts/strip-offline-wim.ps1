@@ -112,7 +112,12 @@ if ($PSCmdlet.ShouldProcess($WimPath, "Mount, strip, inject PocketWinShell, and 
         foreach ($line in @($appxLines)) {
             if (-not $line) { continue }
             $pkg = ($line.ToString() -split ":")[1].Trim()
-            if ($pkg -and $pkg -notmatch "VCLibs|DesktopAppInstaller") {
+            # Never remove the shell or the framework packages: doing so makes OOBE fail with
+            # "Windows could not configure one or more system components." Apps (Weather, Xbox,
+            # Solitaire...) still go; the shell does not.
+            $keep = "VCLibs|DesktopAppInstaller|UI\.Xaml|NET\.Native|ShellExperienceHost|" +
+                    "StartMenuExperienceHost|Windows\.Search|SecHealthUI|Client\.WebExperience"
+            if ($pkg -and $pkg -notmatch $keep) {
                 & dism /Image:"$MountDir" /Remove-ProvisionedAppxPackage /PackageName:"$pkg" | Out-Null
             }
         }

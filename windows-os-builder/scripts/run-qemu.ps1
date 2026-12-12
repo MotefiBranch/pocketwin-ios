@@ -76,12 +76,13 @@ if ($Accel -eq "whpx") {
 if ($Machine -eq "pc") {
     $storageArgs = @(
         # No discard=unmap: Windows Setup's TRIM storm deadlocks qcow2 metadata updates.
-        "-drive", "file=$Disk,format=qcow2,if=ide,media=disk,cache=writeback"
+        "-drive", "id=disk0,if=none,file=$Disk,format=qcow2,cache=writeback",
+        "-device", "ide-hd,drive=disk0,bus=ide.0,unit=0,bootindex=2"
     )
 } else {
     $storageArgs = @(
         "-drive", "id=disk0,if=none,file=$Disk,format=qcow2,cache=writeback",
-        "-device", "ide-hd,drive=disk0,bus=ide.0"
+        "-device", "ide-hd,drive=disk0,bus=ide.0,bootindex=2"
     )
 }
 
@@ -117,10 +118,19 @@ if ($Mode -eq "install") {
     if (-not (Test-Path $Iso)) { throw "ISO not found: $Iso" }
     # order=cd (not once=d): after Setup's reboot the CD prompt times out and SeaBIOS falls
     # through to the hard disk, so a half-installed disk is retried instead of dead-ending.
-    $qemuArgs += @("-cdrom", $Iso, "-boot", "order=cd")
+    $qemuArgs += @("-boot", "order=cd")
     if ($Iso2 -and (Test-Path $Iso2)) {
-        # Second CD: answer-file media only, never booted.
-        $qemuArgs += @("-drive", "file=$Iso2,media=cdrom,readonly=on")
+        # Two CDs need explicit boot indices or SeaBIOS may hand off to the answer-file disc,
+        # which has no boot record and leaves the screen black. bootindex lives on the device.
+        $cdBus = if ($Machine -eq "pc") { "ide.1" } else { "ide.2" }
+        $qemuArgs += @(
+            "-drive", "id=cd1,if=none,file=$Iso,media=cdrom,readonly=on",
+            "-device", "ide-cd,drive=cd1,bus=$cdBus,unit=0,bootindex=1",
+            "-drive", "id=cd2,if=none,file=$Iso2,media=cdrom,readonly=on",
+            "-device", "ide-cd,drive=cd2,bus=$cdBus,unit=1,bootindex=3"
+        )
+    } else {
+        $qemuArgs += @("-cdrom", $Iso)
     }
     Write-Host "[PocketWin] Installing from $Iso into $Disk (accel=$Accel)"
 } else {
