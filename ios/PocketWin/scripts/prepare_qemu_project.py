@@ -113,14 +113,19 @@ def generate_spec():
         if fw not in DIRECT_LINK_FRAMEWORKS:
             dep_lines.append("        link: false")
 
-    gst_libs = sorted(
-        p for p in glob.glob(os.path.join(LIB_DIR, "libgst*.a"))
-        if os.path.basename(p) in GST_PLUGIN_NAMES
-    )
+    gst_libs = []
+    for dirpath, _, filenames in os.walk(LIB_DIR):
+        for fn in filenames:
+            if fn in GST_PLUGIN_NAMES:
+                gst_libs.append(os.path.join(dirpath, fn))
+    gst_libs.sort()
+    if not gst_libs:
+        raise RuntimeError(f"Expected GStreamer plugin archives under {LIB_DIR}, found none!")
+
     ld_lines = []
     for lib_path in gst_libs:
-        lib_file = os.path.basename(lib_path)
-        ld_lines.append(f'          - "$(PROJECT_DIR)/Sysroot/lib/{lib_file}"')
+        rel = os.path.relpath(lib_path, ROOT).replace("\\", "/")
+        ld_lines.append(f'          - "$(PROJECT_DIR)/{rel}"')
 
     with open(TEMPLATE, "r", encoding="utf-8") as f:
         text = f.read()
