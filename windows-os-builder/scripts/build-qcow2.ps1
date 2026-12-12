@@ -101,10 +101,10 @@ if ($qemuImg) {
             -machine q35 `
             -m 4096 `
             -smp 4 `
-            -drive "id=disk0,if=none,file=$OutQcow2Full,format=qcow2" `
+            -drive "id=disk0,if=none,file=$OutQcow2Full,format=qcow2,cache=writeback" `
             -device "ide-hd,drive=disk0,bus=ide.0" `
             -cdrom "$OutIsoFull" `
-            -boot order=dc `
+            -boot order=cd `
             -vga std `
             -netdev user,id=net0 `
             -device e1000,netdev=net0
