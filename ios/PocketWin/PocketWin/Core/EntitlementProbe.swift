@@ -1,21 +1,17 @@
 import Foundation
-import Security
 
-/// Reads the entitlements the running binary was actually signed with.
+/// Reports the entitlements the running binary was actually signed with.
 /// A development/ad-hoc signature should carry `get-task-allow`; only a debugger attach
 /// (StikDebug) then flips CS_DEBUGGED at runtime, which is what QEMU's TCG needs.
+///
+/// The probes live in JITHelper.c because the SecTask APIs are not exposed to Swift.
 enum EntitlementProbe {
-    static func value(for key: String) -> Any? {
-        guard let task = SecTaskCreateFromSelf(nil) else { return nil }
-        return SecTaskCopyValueForEntitlement(task, key as CFString, nil)
-    }
-
     static var hasGetTaskAllow: Bool {
-        (value(for: "get-task-allow") as? Bool) ?? false
+        pocketwin_has_get_task_allow()
     }
 
     static var hasDynamicCodesigning: Bool {
-        (value(for: "dynamic-codesigning") as? Bool) ?? false
+        pocketwin_has_dynamic_codesigning()
     }
 
     static func summary() -> String {

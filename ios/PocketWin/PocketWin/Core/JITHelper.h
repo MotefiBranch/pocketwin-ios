@@ -17,6 +17,10 @@ uint32_t pocketwin_get_cs_flags(void);
 /// Bytes the process can still allocate before jetsam; 0 when unavailable.
 uint64_t pocketwin_available_memory(void);
 
+/// Entitlement probes. SecTask APIs are not exposed to Swift, so they are resolved via dlsym here.
+bool pocketwin_has_get_task_allow(void);
+bool pocketwin_has_dynamic_codesigning(void);
+
 #ifdef __cplusplus
 }
 #endif
