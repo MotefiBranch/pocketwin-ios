@@ -7,7 +7,7 @@
     Win32 GUI, DirectX, Audio, WoW64, and WebDAV, runs WinSxS ResetBase cleanup,
     and injects PocketWinShell.exe, post-strip.ps1, and autounattend.xml.
 .EXAMPLE
-    .\strip-offline-wim.ps1 -IsoPath D:\tiny10_x64.iso -WorkDir C:\PocketWinBuild
+    .\strip-offline-wim.ps1 -IsoPath .\tiny10_21H2_x64_beta_1.iso
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -18,11 +18,18 @@ param(
 
     [int]$ImageIndex = 1,
 
-    [string]$RuntimesDir = "$PSScriptRoot\..\runtimes"
+    [string]$RuntimesDir = "$PSScriptRoot\..\runtimes",
+
+    [switch]$ForceCopy
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin -and -not $WhatIfPreference) {
+    throw "Administrator elevation is required for DISM. Please run this script from an Administrator PowerShell window."
+}
 
 if (-not (Test-Path $IsoPath)) {
     throw "ISO file not found: $IsoPath"
@@ -33,25 +40,44 @@ if (-not $ShellExe) {
     throw "PocketWinShell.exe not found. Compile windows-os-builder\shell\PocketWinShell.cpp first."
 }
 
-$IsoWork = Join-Path $WorkDir "iso_root"
-$MountDir = Join-Path $WorkDir "wim_mount"
+$IsoFullPath = (Resolve-Path $IsoPath).Path
+$IsoWork = [System.IO.Path]::GetFullPath((Join-Path $WorkDir "iso_root")).TrimEnd('\')
+$MountDir = [System.IO.Path]::GetFullPath((Join-Path $WorkDir "wim_mount")).TrimEnd('\')
 New-Item -ItemType Directory -Force -Path $IsoWork, $MountDir | Out-Null
 
-Write-Host "[PocketWin] Mounting ISO: $IsoPath"
-$disk = Mount-DiskImage -ImagePath (Resolve-Path $IsoPath) -PassThru
-try {
-    $driveLetter = ($disk | Get-Volume).DriveLetter + ":"
-    Write-Host "[PocketWin] Copying ISO contents from $driveLetter to $IsoWork..."
-    if ($PSCmdlet.ShouldProcess($IsoWork, "Copy ISO contents")) {
-        robocopy "$driveLetter\" "$IsoWork\" /E /NFL /NDL /NJH /NJS | Out-Null
-        Get-ChildItem -Path $IsoWork -Recurse | ForEach-Object {
-            if ($_.Attributes -band [IO.FileAttributes]::ReadOnly) {
-                $_.Attributes = $_.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+$existingSourceImg = (Test-Path (Join-Path $IsoWork "sources\install.wim")) -or (Test-Path (Join-Path $IsoWork "sources\install.esd"))
+if ($ForceCopy -or -not $existingSourceImg) {
+    Write-Host "[PocketWin] Mounting ISO: $IsoFullPath"
+    $disk = Mount-DiskImage -ImagePath $IsoFullPath -PassThru
+    try {
+        $vol = $null
+        for ($i = 0; $i -lt 10; $i++) {
+            $vol = Get-DiskImage -ImagePath $IsoFullPath | Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | Select-Object -First 1
+            if ($vol) { break }
+            Start-Sleep -Milliseconds 300
+        }
+        if (-not $vol -or -not $vol.DriveLetter) {
+            throw "Failed to obtain drive letter for mounted ISO: $IsoFullPath"
+        }
+        $driveRoot = "$($vol.DriveLetter):\"
+        Write-Host "[PocketWin] Copying ISO contents from $driveRoot to $IsoWork..."
+        if ($PSCmdlet.ShouldProcess($IsoWork, "Copy ISO contents")) {
+            & robocopy "$($vol.DriveLetter):\\" "$IsoWork" /E /NFL /NDL /NJH /NJS
+            if ($LASTEXITCODE -ge 8) {
+                throw "robocopy failed with exit code $LASTEXITCODE"
             }
         }
+    } finally {
+        Dismount-DiskImage -ImagePath $IsoFullPath | Out-Null
     }
-} finally {
-    Dismount-DiskImage -ImagePath (Resolve-Path $IsoPath) | Out-Null
+} else {
+    Write-Host "[PocketWin] Using existing extracted ISO contents at $IsoWork (pass -ForceCopy to re-extract)."
+}
+
+Get-ChildItem -Path $IsoWork -Recurse | ForEach-Object {
+    if ($_.Attributes -band [IO.FileAttributes]::ReadOnly) {
+        $_.Attributes = $_.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+    }
 }
 
 $WimPath = Join-Path $IsoWork "sources\install.wim"
@@ -59,7 +85,10 @@ $EsdPath = Join-Path $IsoWork "sources\install.esd"
 if (-not (Test-Path $WimPath) -and (Test-Path $EsdPath)) {
     Write-Host "[PocketWin] Converting install.esd -> install.wim (index $ImageIndex)..."
     if ($PSCmdlet.ShouldProcess($WimPath, "Export ESD to WIM")) {
-        dism /Export-Image /SourceImageFile:"$EsdPath" /SourceIndex:$ImageIndex /DestinationImageFile:"$WimPath" /Compress:max /CheckIntegrity
+        & dism /Export-Image /SourceImageFile:"$EsdPath" /SourceIndex:$ImageIndex /DestinationImageFile:"$WimPath" /Compress:max /CheckIntegrity
+        if ($LASTEXITCODE -ne 0) {
+            throw "dism /Export-Image failed with exit code $LASTEXITCODE"
+        }
         Remove-Item $EsdPath -Force
         $ImageIndex = 1
     }
@@ -70,15 +99,21 @@ if (-not (Test-Path $WimPath) -and -not $WhatIfPreference) {
 }
 
 if ($PSCmdlet.ShouldProcess($WimPath, "Mount, strip, inject PocketWinShell, and commit")) {
-    dism /Mount-Image /ImageFile:"$WimPath" /Index:$ImageIndex /MountDir:"$MountDir"
+    & dism /Mount-Image /ImageFile:"$WimPath" /Index:$ImageIndex /MountDir:"$MountDir"
+    if ($LASTEXITCODE -ne 0) {
+        throw "dism /Mount-Image failed with exit code $LASTEXITCODE"
+    }
+    $committed = $false
     try {
+        $ErrorActionPreference = "Continue"
+
         Write-Host "[PocketWin] Removing provisioned Appx bloat..."
-        $appxList = dism /Image:"$MountDir" /Get-ProvisionedAppxPackages | Select-String "PackageName :" | ForEach-Object {
-            ($_ -split ":")[1].Trim()
-        }
-        foreach ($pkg in $appxList) {
-            if ($pkg -notmatch "VCLibs|DesktopAppInstaller") {
-                dism /Image:"$MountDir" /Remove-ProvisionedAppxPackage /PackageName:"$pkg" | Out-Null
+        $appxLines = & dism /Image:"$MountDir" /Get-ProvisionedAppxPackages | Select-String "PackageName :"
+        foreach ($line in @($appxLines)) {
+            if (-not $line) { continue }
+            $pkg = ($line.ToString() -split ":")[1].Trim()
+            if ($pkg -and $pkg -notmatch "VCLibs|DesktopAppInstaller") {
+                & dism /Image:"$MountDir" /Remove-ProvisionedAppxPackage /PackageName:"$pkg" | Out-Null
             }
         }
 
@@ -93,7 +128,7 @@ if ($PSCmdlet.ShouldProcess($WimPath, "Mount, strip, inject PocketWinShell, and 
             "OneCoreUAP.OneSync~~~~0.0.1.0"
         )
         foreach ($cap in $removeCaps) {
-            dism /Image:"$MountDir" /Remove-Capability /CapabilityName:"$cap" 2>$null | Out-Null
+            & dism /Image:"$MountDir" /Remove-Capability /CapabilityName:"$cap" 2>$null | Out-Null
         }
 
         Write-Host "[PocketWin] Injecting C:\PocketWin payload..."
@@ -109,14 +144,24 @@ if ($PSCmdlet.ShouldProcess($WimPath, "Mount, strip, inject PocketWinShell, and 
         }
 
         Write-Host "[PocketWin] Running WinSxS StartComponentCleanup /ResetBase..."
-        dism /Image:"$MountDir" /Cleanup-Image /StartComponentCleanup /ResetBase
+        & dism /Image:"$MountDir" /Cleanup-Image /StartComponentCleanup /ResetBase | Out-Null
 
         Write-Host "[PocketWin] Copying autounattend.xml into ISO root..."
         Copy-Item "$PSScriptRoot\..\unattend\autounattend.xml" (Join-Path $IsoWork "autounattend.xml") -Force
+
+        $ErrorActionPreference = "Stop"
+        & dism /Unmount-Image /MountDir:"$MountDir" /Commit
+        if ($LASTEXITCODE -ne 0) {
+            throw "dism /Unmount-Image /Commit failed with exit code $LASTEXITCODE"
+        }
+        $committed = $true
     } finally {
-        dism /Unmount-Image /MountDir:"$MountDir" /Commit
+        $ErrorActionPreference = "Stop"
+        if (-not $committed) {
+            & dism /Unmount-Image /MountDir:"$MountDir" /Discard 2>$null | Out-Null
+        }
     }
 }
 
 Write-Host "[PocketWin] Stripped Windows source directory ready at: $IsoWork"
-Write-Host "[PocketWin] Create bootable ISO using oscdimg or ImgBurn, then install into a 20GB dynamic QCOW2."
+Write-Host "[PocketWin] Next: package $IsoWork into a bootable ISO (oscdimg / ImgBurn) and install into a 20GB dynamic QCOW2."
