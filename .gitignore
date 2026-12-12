@@ -22,3 +22,7 @@ ios/PocketWin/Sysroot/
 .DS_Store
 __pycache__/
 *.pyc
+
+# Local workspace artifacts (Hermes plans, downloaded builds)
+.hermes/
+artifacts/
