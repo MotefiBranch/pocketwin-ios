@@ -19,14 +19,19 @@ struct EmulatorSessionView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Guest Video Framebuffer / Status Surface
+            backend.displayView
+                .ignoresSafeArea()
+
+            // Guest Status / Log Surface
             VStack(spacing: 12) {
-                Text(game.title)
-                    .font(.headline)
-                    .foregroundStyle(.white.opacity(0.9))
-                Text(statusDescription)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if vmState != .running || showLogDrawer {
+                    Text(game.title)
+                        .font(.headline)
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text(statusDescription)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
                 if showLogDrawer {
                     ScrollView {

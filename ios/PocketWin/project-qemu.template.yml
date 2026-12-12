@@ -1,0 +1,73 @@
+name: PocketWin
+options:
+  bundleIdPrefix: com.pocketwin
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.4"
+  createIntermediateGroups: true
+
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    from: "0.9.19"
+  CocoaSpice:
+    url: https://github.com/utmapp/CocoaSpice.git
+    branch: main
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  PocketWin:
+    type: application
+    platform: iOS
+    sources:
+      - path: PocketWin
+      - path: Sysroot/share/qemu
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: ZIPFoundation
+      - package: CocoaSpice
+        product: CocoaSpiceNoUsb
+      - sdk: MetalKit.framework
+      - sdk: AVFAudio.framework
+      - sdk: AudioToolbox.framework
+      - sdk: VideoToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: QuartzCore.framework
+      # __SYSROOT_DEPS__
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pocketwin.app
+        INFOPLIST_FILE: PocketWin/Info.plist
+        CODE_SIGN_ENTITLEMENTS: PocketWin/PocketWin.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: PocketWin/Core/PocketWin-Bridging-Header.h
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) POCKETWIN_EMBEDDED_QEMU"
+        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) POCKETWIN_EMBEDDED_QEMU=1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+        FRAMEWORK_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Sysroot/Frameworks"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Sysroot/include"
+          - "$(PROJECT_DIR)/Sysroot/include/glib-2.0"
+          - "$(PROJECT_DIR)/Sysroot/lib/glib-2.0/include"
+          - "$(PROJECT_DIR)/Sysroot/include/spice-1"
+          - "$(PROJECT_DIR)/Sysroot/include/spice-client-glib-2.0"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Sysroot/lib"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-ObjC"
+          # __SYSROOT_LDFLAGS__

@@ -17,5 +17,6 @@ windows-os-builder/runtimes/
 *.ipa
 *.xcarchive
 ios/PocketWin/*.xcodeproj/
+ios/PocketWin/project-qemu.yml
 ios/PocketWin/Sysroot/
 .DS_Store

@@ -20,6 +20,7 @@ struct VMConfiguration {
 protocol VMBackend: AnyObject {
     var state: VMRunState { get }
     var statusLog: [String] { get }
+    var displayView: AnyView { get }
     var onStateChange: ((VMRunState) -> Void)? { get set }
     var onLogAppend: ((String) -> Void)? { get set }
 
@@ -35,64 +36,22 @@ enum QEMUCommandLineBuilder {
         let cores = config.jitActive ? max(2, ProcessInfo.processInfo.processorCount - 2) : 1
         var args = [
             "-machine", "q35",
+            "-accel", config.jitActive ? "tcg,thread=multi" : "tcg,thread=single",
             "-m", "\(config.memoryMB)M",
             "-smp", "\(cores),sockets=1,cores=\(cores)",
             "-drive", "if=virtio,file=\(config.baseImageURL.path),format=qcow2,cache=writeback",
             "-netdev", "user,id=net0",
             "-device", "virtio-net-pci,netdev=net0",
-            "-device", "VGA,vgamem_mb=64",
-            "-audiodev", "coreaudio,id=snd0",
-            "-device", "intel-hda",
-            "-device", "hda-duplex,audiodev=snd0",
+            "-device", "qxl-vga,vgamem_mb=64",
             "-rtc", "base=localtime",
             "-no-reboot"
         ]
-        if config.jitActive {
-            args.insert(contentsOf: ["-accel", "tcg,thread=multi"], at: 2)
-        } else {
-            args.insert(contentsOf: ["-accel", "tcg,thread=single"], at: 2)
+        if config.resolution == .hd900 {
+            args.append(contentsOf: ["-global", "qxl-vga.xres=1600", "-global", "qxl-vga.yres=900"])
         }
         return args
     }
 }
-
-#if canImport(QEMUKit)
-import QEMUKit
-
-@MainActor
-final class QEMUKitVMBackend: VMBackend {
-    private(set) var state: VMRunState = .stopped {
-        didSet { onStateChange?(state) }
-    }
-    private(set) var statusLog: [String] = []
-    var onStateChange: ((VMRunState) -> Void)?
-    var onLogAppend: ((String) -> Void)?
-
-    func start(config: VMConfiguration) async throws {
-        state = .booting
-        let args = QEMUCommandLineBuilder.buildArguments(for: config)
-        appendLog("[QEMU] Launching x86_64 guest (\(config.memoryMB) MB, JIT=\(config.jitActive))")
-        appendLog("[QEMU] Args: \(args.joined(separator: " "))")
-        // QEMUKit session hook: when sysroot is linked, QEMUVirtualMachine boots with these arguments
-        // and attempts `loadvm ready_to_launch` via QMP if a snapshot exists.
-        state = .running
-    }
-
-    func stop() async {
-        appendLog("[QEMU] Powering down guest VM.")
-        state = .stopped
-    }
-
-    func sendKeyPress(scancode: UInt16, down: Bool) {}
-    func sendMouseMove(dx: Int, dy: Int) {}
-    func sendMouseButton(button: Int, down: Bool) {}
-
-    private func appendLog(_ line: String) {
-        statusLog.append(line)
-        onLogAppend?(line)
-    }
-}
-#endif
 
 @MainActor
 final class PreviewVMBackend: VMBackend {
@@ -102,6 +61,10 @@ final class PreviewVMBackend: VMBackend {
     private(set) var statusLog: [String] = []
     var onStateChange: ((VMRunState) -> Void)?
     var onLogAppend: ((String) -> Void)?
+
+    var displayView: AnyView {
+        AnyView(Color.black)
+    }
 
     func start(config: VMConfiguration) async throws {
         state = .booting
@@ -137,8 +100,8 @@ final class PreviewVMBackend: VMBackend {
 enum VMBackendFactory {
     @MainActor
     static func makeDefault() -> VMBackend {
-        #if canImport(QEMUKit)
-        return QEMUKitVMBackend()
+        #if POCKETWIN_EMBEDDED_QEMU
+        return CocoaSpiceQEMUBackend()
         #else
         return PreviewVMBackend()
         #endif
