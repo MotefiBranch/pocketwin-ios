@@ -1,0 +1,17 @@
+# Build outputs & temp objects
+*.obj
+*.pdb
+*.ilk
+*.exe
+!windows-os-builder/shell/PocketWinShell.exe
+windows-os-builder/build/
+windows-os-builder/runtimes/
+*.qcow2
+*.iso
+*.wim
+*.esd
+*.ipa
+*.xcarchive
+ios/PocketWin/*.xcodeproj/
+ios/PocketWin/Sysroot/
+.DS_Store

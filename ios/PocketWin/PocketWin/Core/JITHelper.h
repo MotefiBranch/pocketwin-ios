@@ -1,0 +1,21 @@
+#ifndef JITHelper_h
+#define JITHelper_h
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// Returns true when the current iOS process has CS_DEBUGGED active (JIT allowed).
+bool pocketwin_is_jit_enabled(void);
+
+/// Returns raw csops status flags for diagnostics.
+uint32_t pocketwin_get_cs_flags(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* JITHelper_h */

@@ -1,0 +1,47 @@
+name: Build & Test PocketWinShell (Windows)
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-shell:
+    name: Compile & Test PocketWinShell.exe
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build & Run Unit Tests
+        run: |
+          cl /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /Fe:windows-os-builder\tests\test_shell.exe windows-os-builder\tests\test_shell.cpp windows-os-builder\shell\LaunchManifest.cpp
+          windows-os-builder\tests\test_shell.exe
+
+      - name: Build PocketWinShell.exe (x64)
+        run: |
+          cl /std:c++17 /EHsc /O2 /W4 /DUNICODE /D_UNICODE /Fe:windows-os-builder\shell\PocketWinShell.exe windows-os-builder\shell\PocketWinShell.cpp windows-os-builder\shell\LaunchManifest.cpp user32.lib advapi32.lib
+
+      - name: Validate XML & Run Shell E2E
+        shell: powershell
+        run: |
+          [xml](Get-Content windows-os-builder\unattend\autounattend.xml) | Out-Null
+          [xml](Get-Content windows-os-builder\presets\ntlite-pocketwin-preset.xml) | Out-Null
+          $tmp = Join-Path $env:TEMP "ci_manifest.json"
+          '{"exePath":"C:\\Windows\\System32\\cmd.exe","args":"/c echo CI_OK","autoShutdown":false,"debugShell":false}' | Set-Content -Encoding UTF8 $tmp
+          & windows-os-builder\shell\PocketWinShell.exe --manifest $tmp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows OS Builder Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketwin-windows-builder
+          path: windows-os-builder/

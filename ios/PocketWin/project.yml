@@ -1,0 +1,59 @@
+name: PocketWin
+options:
+  bundleIdPrefix: com.pocketwin
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.4"
+  createIntermediateGroups: true
+
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    from: "0.9.19"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  PocketWin:
+    type: application
+    platform: iOS
+    sources:
+      - path: PocketWin
+    dependencies:
+      - package: ZIPFoundation
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pocketwin.app
+        INFOPLIST_FILE: PocketWin/Info.plist
+        CODE_SIGN_ENTITLEMENTS: PocketWin/PocketWin.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: PocketWin/Core/PocketWin-Bridging-Header.h
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        FRAMEWORK_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Sysroot/Frameworks"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Sysroot/include"
+          - "$(PROJECT_DIR)/Sysroot/include/glib-2.0"
+          - "$(PROJECT_DIR)/Sysroot/lib/glib-2.0/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Sysroot/lib"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+
+  PocketWinTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PocketWinTests
+    dependencies:
+      - target: PocketWin
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
