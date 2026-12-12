@@ -18,16 +18,11 @@
           <CreatePartitions>
             <CreatePartition wcm:action="add">
               <Order>1</Order>
-              <Type>EFI</Type>
+              <Type>Primary</Type>
               <Size>100</Size>
             </CreatePartition>
             <CreatePartition wcm:action="add">
               <Order>2</Order>
-              <Type>MSR</Type>
-              <Size>16</Size>
-            </CreatePartition>
-            <CreatePartition wcm:action="add">
-              <Order>3</Order>
               <Type>Primary</Type>
               <Extend>true</Extend>
             </CreatePartition>
@@ -36,12 +31,13 @@
             <ModifyPartition wcm:action="add">
               <Order>1</Order>
               <PartitionID>1</PartitionID>
+              <Active>true</Active>
               <Label>System</Label>
-              <Format>FAT32</Format>
+              <Format>NTFS</Format>
             </ModifyPartition>
             <ModifyPartition wcm:action="add">
               <Order>2</Order>
-              <PartitionID>3</PartitionID>
+              <PartitionID>2</PartitionID>
               <Label>PocketWinOS</Label>
               <Format>NTFS</Format>
               <Letter>C</Letter>
@@ -53,7 +49,7 @@
         <OSImage>
           <InstallTo>
             <DiskID>0</DiskID>
-            <PartitionID>3</PartitionID>
+            <PartitionID>2</PartitionID>
           </InstallTo>
           <WillShowUI>OnError</WillShowUI>
         </OSImage>

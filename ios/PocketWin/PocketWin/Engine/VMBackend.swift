@@ -39,9 +39,9 @@ enum QEMUCommandLineBuilder {
             "-accel", config.jitActive ? "tcg,thread=multi" : "tcg,thread=single",
             "-m", "\(config.memoryMB)M",
             "-smp", "\(cores),sockets=1,cores=\(cores)",
-            "-drive", "if=virtio,file=\(config.baseImageURL.path),format=qcow2,cache=writeback",
+            "-drive", "if=ide,file=\(config.baseImageURL.path),format=qcow2,cache=writeback",
             "-netdev", "user,id=net0",
-            "-device", "virtio-net-pci,netdev=net0",
+            "-device", "e1000,netdev=net0",
             "-device", "qxl-vga,vgamem_mb=64",
             "-rtc", "base=localtime",
             "-no-reboot"
