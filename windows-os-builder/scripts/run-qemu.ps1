@@ -31,6 +31,9 @@ param(
 
     [string]$GuestErrorLog = "H:\pw-build\qemu-guest-errors.log",
 
+    [ValidateSet("std", "qxl", "virtio", "none")]
+    [string]$Vga = "std",
+
     [ValidateSet("window", "spice", "none")]
     [string]$Display = "window",
     [int]$SpicePort = 5930,
@@ -79,10 +82,9 @@ $qemuArgs = @(
 ) + $storageArgs + @(
     "-netdev", "user,id=net0",
     "-device", "e1000,netdev=net0",
-    "-vga", "qxl",
-    "-global", "qxl-vga.xres=1280",
-    "-global", "qxl-vga.yres=720",
-    "-global", "qxl-vga.vgamem_mb=64",
+    # std (Bochs VBE) has an inbox Windows driver. QXL has none in the guest, so WinPE
+    # falls back to QXL's partial VGA compat, which renders black during Setup.
+    "-vga", $Vga,
     "-rtc", "base=localtime",
     "-qmp", "tcp:127.0.0.1:$QmpPort,server=on,wait=off"
 )

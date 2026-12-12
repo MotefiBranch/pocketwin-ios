@@ -112,6 +112,8 @@ def main() -> int:
     ap.add_argument("--memory", type=int, default=4096)
     ap.add_argument("--cpus", type=int, default=4)
     ap.add_argument("--accel", default="whpx")
+    ap.add_argument("--machine", default="q35", choices=["pc", "q35"])
+    ap.add_argument("--vga", default="std", choices=["std", "qxl", "virtio", "none"])
     ap.add_argument("--qmp-port", type=int, default=4444)
     ap.add_argument("--minutes", type=float, default=30)
     ap.add_argument("--shot-interval", type=float, default=30)
@@ -124,6 +126,7 @@ def main() -> int:
         "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(RUNNER),
         "-Mode", args.mode, "-Disk", args.disk, "-Iso", args.iso,
         "-MemoryMB", str(args.memory), "-Cpus", str(args.cpus), "-Accel", args.accel,
+        "-Machine", args.machine, "-Vga", args.vga,
         "-Display", "none", "-QmpPort", str(args.qmp_port),
     ]
     print("[driver] launching:", " ".join(ps), flush=True)
