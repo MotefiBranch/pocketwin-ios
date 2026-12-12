@@ -25,11 +25,10 @@ final class SpiceMetalViewContainer: UIView {
             mtkView.leadingAnchor.constraint(equalTo: leadingAnchor),
             mtkView.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
-        if let renderer = CSMetalRenderer(metalKitView: mtkView) {
-            renderer.changeUpscaler(.linear, downscaler: .linear)
-            mtkView.delegate = renderer
-            self.renderer = renderer
-        }
+        let renderer = CSMetalRenderer(metalKitView: mtkView)
+        renderer.changeUpscaler(.linear, downscaler: .linear)
+        mtkView.delegate = renderer
+        self.renderer = renderer
     }
 
     required init?(coder: NSCoder) {
@@ -195,7 +194,7 @@ final class CocoaSpiceQEMUBackend: NSObject, VMBackend, ObservableObject {
         if (code & 0xFF00) == 0xE000 {
             code = 0x100 | (code & 0xFF)
         }
-        input.sendKey(down ? .press : .release, code: code)
+        input.send(down ? .press : .release, code: code)
     }
 
     func sendMouseMove(dx: Int, dy: Int) {
