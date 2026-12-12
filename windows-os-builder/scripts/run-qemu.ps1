@@ -1,0 +1,90 @@
+<#
+.SYNOPSIS
+    Boot the PocketWin guest in QEMU on the PC (install or run mode).
+
+.DESCRIPTION
+    install : boot the stripped ISO against a blank qcow2 so Autounattend.xml installs Windows.
+    run     : boot the installed qcow2 with the same machine/storage/display model the iOS app uses
+              (q35 + ide-hd on ide.0 + qxl), so a guest that works here works on the phone.
+
+.EXAMPLE
+    .\run-qemu.ps1 -Mode install -Iso H:\pw-build\pocketwin-stripped.iso -Disk H:\pw-build\pocketwin-base.qcow2
+
+.EXAMPLE
+    .\run-qemu.ps1 -Mode run -Disk H:\pw-build\pocketwin-base.qcow2 -MemoryMB 4096
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet("install", "run")]
+    [string]$Mode = "run",
+
+    [string]$Disk = "H:\pw-build\pocketwin-base.qcow2",
+    [string]$Iso = "H:\pw-build\pocketwin-stripped.iso",
+
+    [int]$MemoryMB = 4096,
+    [int]$Cpus = 4,
+    [ValidateSet("whpx", "tcg")]
+    [string]$Accel = "whpx",
+
+    [ValidateSet("window", "spice", "none")]
+    [string]$Display = "window",
+    [int]$SpicePort = 5930,
+    [int]$QmpPort = 4444,
+
+    [string]$QemuHome = "E:\QEMU"
+)
+
+$ErrorActionPreference = "Stop"
+
+$qemu = Join-Path $QemuHome "qemu-system-x86_64.exe"
+if (-not (Test-Path $qemu)) {
+    throw "qemu-system-x86_64.exe not found under $QemuHome (set -QemuHome)."
+}
+if (-not (Test-Path $Disk)) {
+    throw "Disk image not found: $Disk"
+}
+
+if ($Accel -eq "whpx") {
+    $accelArg = "whpx"
+    $cpuArg = "host"          # 'max' is a TCG-only CPU model and WHPX rejects it
+} else {
+    $accelArg = "tcg,thread=multi"
+    $cpuArg = "max"
+}
+
+$qemuArgs = @(
+    "-machine", "q35",
+    "-accel", $accelArg,
+    "-cpu", $cpuArg,
+    "-m", "$MemoryMB",
+    "-smp", "$Cpus,sockets=1,cores=$Cpus",
+    "-drive", "id=disk0,if=none,file=$Disk,format=qcow2,cache=writeback,discard=unmap",
+    "-device", "ide-hd,drive=disk0,bus=ide.0",
+    "-netdev", "user,id=net0",
+    "-device", "e1000,netdev=net0",
+    "-vga", "qxl",
+    "-global", "qxl-vga.xres=1280",
+    "-global", "qxl-vga.yres=720",
+    "-global", "qxl-vga.vgamem_mb=64",
+    "-rtc", "base=localtime",
+    "-qmp", "tcp:127.0.0.1:$QmpPort,server=on,wait=off"
+)
+
+switch ($Display) {
+    "window" { }
+    "none"   { $qemuArgs += @("-display", "none") }
+    "spice"  { $qemuArgs += @("-display", "none", "-spice", "port=$SpicePort,disable-ticketing=on") }
+}
+
+if ($Mode -eq "install") {
+    if (-not (Test-Path $Iso)) { throw "ISO not found: $Iso" }
+    # once=d: only the first boot uses the CD; Setup's reboots fall through to the disk.
+    $qemuArgs += @("-cdrom", $Iso, "-boot", "once=d")
+    Write-Host "[PocketWin] Installing from $Iso into $Disk (accel=$Accel)"
+} else {
+    $qemuArgs += @("-no-reboot")
+    Write-Host "[PocketWin] Booting $Disk (accel=$Accel)"
+}
+
+Write-Host "[PocketWin] $qemu $($qemuArgs -join ' ')"
+& $qemu @qemuArgs

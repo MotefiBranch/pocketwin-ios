@@ -19,6 +19,13 @@ $IsoRootFull = (Resolve-Path $IsoRoot).Path
 $OutIsoFull = [System.IO.Path]::GetFullPath($OutIso)
 $OutQcow2Full = [System.IO.Path]::GetFullPath($OutQcow2)
 
+# Windows Setup only consumes an answer file named Autounattend.xml at the root of the media.
+# A missing/misnamed file silently turns the install into an interactive GUI, which never finishes.
+$UnattendInRoot = Join-Path $IsoRootFull "autounattend.xml"
+if (-not (Test-Path $UnattendInRoot)) {
+    throw "Missing $UnattendInRoot. Copy unattend\autounattend.xml into the ISO root before imaging (strip-offline-wim.ps1 does this)."
+}
+
 $BootImage = Join-Path $IsoRootFull "boot\etfsboot.com"
 if (-not (Test-Path $BootImage)) {
     throw "BIOS boot sector not found: $BootImage"
