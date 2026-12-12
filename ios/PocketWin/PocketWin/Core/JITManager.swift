@@ -31,11 +31,11 @@ final class JITManager: ObservableObject {
         guard let bundleID = bundleIdentifier, !bundleID.isEmpty else {
             return nil
         }
-        var components = URLComponents(string: "stikdebug://enable-jit")
-        components?.queryItems = [
-            URLQueryItem(name: "bundle-id", value: bundleID)
-        ]
-        return components?.url
+        var components = URLComponents()
+        components.scheme = "stikjit"
+        components.host = "enable-jit"
+        components.queryItems = [URLQueryItem(name: "bundle-id", value: bundleID)]
+        return components.url
     }
 
     func isStikDebugInstalled() -> Bool {

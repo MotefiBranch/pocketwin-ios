@@ -31,25 +31,44 @@ protocol VMBackend: AnyObject {
     func sendMouseButton(button: Int, down: Bool)
 }
 
+enum VMPreflight {
+    enum Decision: Equatable {
+        case ready
+        case blockedJIT
+        case blockedBaseImage
+    }
+
+    static func evaluate(jitActive: Bool, hasBaseImage: Bool) -> Decision {
+        if !hasBaseImage { return .blockedBaseImage }
+        if !jitActive { return .blockedJIT }
+        return .ready
+    }
+}
+
 enum QEMUCommandLineBuilder {
     static func buildArguments(for config: VMConfiguration) -> [String] {
-        let cores = config.jitActive ? max(2, ProcessInfo.processInfo.processorCount - 2) : 1
-        var args = [
+        // MTTCG pays off for two vCPUs; past three the TCG contention eats the gain.
+        let cores = config.jitActive
+            ? min(4, max(2, ProcessInfo.processInfo.activeProcessorCount - 2))
+            : 1
+        return [
+            "-display", "none",
             "-machine", "q35",
             "-accel", config.jitActive ? "tcg,thread=multi" : "tcg,thread=single",
+            "-cpu", "max",
             "-m", "\(config.memoryMB)M",
             "-smp", "\(cores),sockets=1,cores=\(cores)",
-            "-drive", "if=ide,file=\(config.baseImageURL.path),format=qcow2,cache=writeback",
+            "-drive", "id=disk0,if=none,file=\(config.baseImageURL.path),format=qcow2,cache=writeback,discard=unmap",
+            "-device", "ide-hd,drive=disk0,bus=ide.0",
             "-netdev", "user,id=net0",
             "-device", "e1000,netdev=net0",
-            "-device", "qxl-vga,vgamem_mb=64",
+            "-vga", "qxl",
+            "-global", "qxl-vga.xres=\(config.resolution.width)",
+            "-global", "qxl-vga.yres=\(config.resolution.height)",
+            "-global", "qxl-vga.vgamem_mb=64",
             "-rtc", "base=localtime",
             "-no-reboot"
         ]
-        if config.resolution == .hd900 {
-            args.append(contentsOf: ["-global", "qxl-vga.xres=1600", "-global", "qxl-vga.yres=900"])
-        }
-        return args
     }
 }
 

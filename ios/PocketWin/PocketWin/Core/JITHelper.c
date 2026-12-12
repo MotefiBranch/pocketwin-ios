@@ -1,5 +1,6 @@
 #include "JITHelper.h"
 
+#include <os/proc.h>
 #include <unistd.h>
 #include <sys/types.h>
 
@@ -7,6 +8,10 @@
 #define CS_DEBUGGED 0x10000000
 
 extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+
+uint64_t pocketwin_available_memory(void) {
+    return (uint64_t)os_proc_available_memory();
+}
 
 uint32_t pocketwin_get_cs_flags(void) {
     uint32_t flags = 0;

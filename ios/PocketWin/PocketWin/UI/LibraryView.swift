@@ -105,6 +105,13 @@ struct LibraryView: View {
             } message: {
                 Text(importErrorMessage ?? "")
             }
+            .task {
+                jitManager.refreshStatus()
+                guard jitManager.state == .active,
+                      let id = PendingLaunch.take(),
+                      let game = library.games.first(where: { $0.id == id }) else { return }
+                launchGame(game)
+            }
         }
     }
 
@@ -118,10 +125,11 @@ struct LibraryView: View {
                 Text(jitTitle)
                     .font(.subheadline.weight(.semibold))
                 Text(library.hasBaseImage
-                     ? "Base OS ready • Shared Z:\\ on port \(sharedServer.port)"
+                     ? "Base OS ready • Z:\\ on :\(sharedServer.port) • \(EntitlementProbe.summary())"
                      : "Missing pocketwin-base.qcow2 in System folder")
-                    .font(.caption)
+                    .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
 
             Spacer()
@@ -260,6 +268,14 @@ struct LibraryView: View {
     }
 
     private func launchGame(_ game: GameEntry) {
+        guard jitManager.state == .active else {
+            // StikDebug relaunches the app after enabling JIT, so remember what to resume.
+            PendingLaunch.set(game.id)
+            jitManager.requestStikDebugJIT { success in
+                if !success { PendingLaunch.set(nil) }
+            }
+            return
+        }
         do {
             try sharedServer.writeLaunchManifest(for: game)
             library.markPlayed(game.id)

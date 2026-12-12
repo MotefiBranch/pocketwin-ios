@@ -184,17 +184,41 @@ struct EmulatorSessionView: View {
             logs.append(line)
         }
 
+        switch VMPreflight.evaluate(
+            jitActive: jitManager.state == .active,
+            hasBaseImage: library.hasBaseImage
+        ) {
+        case .blockedBaseImage:
+            appendLog("[Preflight] Base image missing at \(library.baseImageURL.path)")
+            vmState = .error("Base image missing. Import pocketwin-base.qcow2 in Setup.")
+            return
+        case .blockedJIT:
+            appendLog("[Preflight] \(EntitlementProbe.summary())")
+            vmState = .error("JIT not enabled — tap Enable JIT, then relaunch the game.")
+            return
+        case .ready:
+            break
+        }
+
         let config = VMConfiguration(
             baseImageURL: library.baseImageURL,
-            memoryMB: game.memoryMB,
+            memoryMB: MemoryBudget.clamp(
+                requestedMB: game.memoryMB,
+                availableBytes: pocketwin_available_memory()
+            ),
             resolution: game.resolution,
             jitActive: jitManager.state == .active,
             sharedPort: sharedServer.port
         )
+        appendLog("[Preflight] \(EntitlementProbe.summary()) • RAM \(config.memoryMB) MB")
         do {
             try await backend.start(config: config)
         } catch {
             vmState = .error(error.localizedDescription)
         }
+    }
+
+    private func appendLog(_ line: String) {
+        logs.append(line)
     }
 }

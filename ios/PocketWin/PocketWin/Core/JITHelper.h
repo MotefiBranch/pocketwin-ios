@@ -14,6 +14,9 @@ bool pocketwin_is_jit_enabled(void);
 /// Returns raw csops status flags for diagnostics.
 uint32_t pocketwin_get_cs_flags(void);
 
+/// Bytes the process can still allocate before jetsam; 0 when unavailable.
+uint64_t pocketwin_available_memory(void);
+
 #ifdef __cplusplus
 }
 #endif

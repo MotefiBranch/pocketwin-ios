@@ -146,7 +146,7 @@ jobs:
           rm -rf "$WORK/Payload/PocketWin.app/PlugIns"
 
           # Verify Info.plist & embedded QEMU binary presence
-          /usr/libexec/PlistBuddy -c "Print :LSApplicationQueriesSchemes:0" "$WORK/Payload/PocketWin.app/Info.plist" | grep -q "stikdebug"
+          /usr/libexec/PlistBuddy -c "Print :LSApplicationQueriesSchemes:0" "$WORK/Payload/PocketWin.app/Info.plist" | grep -q "stikjit"
           /usr/libexec/PlistBuddy -c "Print :UIFileSharingEnabled" "$WORK/Payload/PocketWin.app/Info.plist" | grep -q "true"
           test -f "$WORK/Payload/PocketWin.app/Frameworks/qemu-x86_64-softmmu.framework/qemu-x86_64-softmmu"
 
