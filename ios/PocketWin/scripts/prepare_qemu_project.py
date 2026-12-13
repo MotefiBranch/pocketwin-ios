@@ -14,9 +14,10 @@ KEEP_QEMU_FRAMEWORKS = {
     "qemu-img.framework",
 }
 SKIP_FRAMEWORKS = {
-    "usb-1.0.0.framework",
-    "usbredirhost.1.framework",
-    "usbredirparser.1.framework",
+    # usb-1.0.0 / usbredirhost / usbredirparser must NOT be skipped: spice-client-glib-2.0.8 links
+    # all three, and dyld aborts at launch with "Library not loaded: @rpath/usbredirparser.1.framework"
+    # before main() runs. Stripping USB redirection requires rebuilding spice-client-glib, not
+    # deleting the frameworks it depends on.
     "JailbreakInterposer.framework",
     "Hypervisor.framework",
     "dxmt-native.framework",

@@ -31,6 +31,7 @@ targets:
         INFOPLIST_FILE: PocketWin/Info.plist
         CODE_SIGN_ENTITLEMENTS: PocketWin/PocketWin.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: PocketWin/Core/PocketWin-Bridging-Header.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         FRAMEWORK_SEARCH_PATHS:
