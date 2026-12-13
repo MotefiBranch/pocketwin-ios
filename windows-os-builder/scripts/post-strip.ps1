@@ -1,33 +1,46 @@
 <#
 .SYNOPSIS
-    Runs inside the stripped Windows guest at FirstLogon to replace Explorer
-    with PocketWinShell.exe, disable background services, and enable WebDAV Z:\.
+    Runs inside the Windows guest at FirstLogon: trims services, enables the WebDAV Z:\ mount,
+    and starts PocketWinShell.exe at logon.
+
+.NOTES
+    Deliberately does NOT replace the Winlogon shell. Replacing the shell with a console app was
+    tried and cost us every logon: with `Shell = PocketWinShell.exe` and `AutoRestartShell = 0`,
+    a shell that fails to start leaves a bare black desktop with no task manager, no recovery and
+    no way back in. It also coincides with the guest wedging forever on "Getting Windows ready"
+    (static disk, saturated CPU) at the next boot.
+
+    Starting the shell from the Run key gives the same result - games come up over a blank desktop -
+    while leaving explorer.exe intact, so a failure costs one missing window instead of the machine.
 #>
 $ErrorActionPreference = "Continue"
 $LogFile = "C:\PocketWin\post-strip.log"
 Start-Transcript -Path $LogFile -Append
 
-Write-Host "[PocketWin] Applying in-guest ultra-barebones optimization..."
+Write-Host "[PocketWin] Applying in-guest optimizations..."
 
-# 1. Disable non-essential background services
+# 1. Pin explorer.exe as the shell, even if an older post-strip run changed it.
+$WinlogonKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+Set-ItemProperty -Path $WinlogonKey -Name "Shell" -Value "explorer.exe" -Type String
+Set-ItemProperty -Path $WinlogonKey -Name "AutoRestartShell" -Value 1 -Type DWord
+
+# 2. Disable only services that cannot be needed to reach a logged-in desktop.
+#    Update / telemetry / superfetch / theming services are deliberately left alone for now: they
+#    are the prime suspects for a logon that waits forever, and the image has to boot reliably
+#    before it gets aggressively thin. Get it booting, then trim further.
 $ServicesToDisable = @(
-    "wuauserv",     # Windows Update
-    "UsoSvc",       # Update Orchestrator
-    "WinDefend",    # Defender (if present)
-    "WdNisSvc",
-    "Sense",
-    "WSearch",      # Search Indexing
-    "Spooler",      # Print Spooler
-    "DiagTrack",    # Telemetry
-    "dmwappushservice",
-    "SysMain",      # Superfetch
-    "Themes",       # Desktop Themes
-    "BITS",         # Background Intelligent Transfer
+    "Spooler",              # Print Spooler
+    "WSearch",              # Search Indexing
+    "DiagTrack",            # Telemetry
+    "dmwappushservice",     # WAP push
     "MapsBroker",
-    "lfsvc",        # Geolocation
+    "lfsvc",                # Geolocation
     "XblAuthManager",
     "XblGameSave",
-    "XboxNetApiSvc"
+    "XboxNetApiSvc",
+    "WMPNetworkSvc",
+    "RemoteRegistry",
+    "TabletInputService"
 )
 
 foreach ($svc in $ServicesToDisable) {
@@ -37,28 +50,27 @@ foreach ($svc in $ServicesToDisable) {
     }
 }
 
-# 2. Enable WebClient service so Windows can mount PocketWin's in-process WebDAV server as Z:\
+# 3. Enable WebClient so Windows can mount PocketWin's in-process WebDAV server as Z:\
 if (Get-Service -Name "WebClient" -ErrorAction SilentlyContinue) {
     Set-Service -Name "WebClient" -StartupType Automatic
     Start-Service -Name "WebClient" -ErrorAction SilentlyContinue
 }
 
-# Allow Basic/HTTP WebDAV auth on private QEMU SLIRP link (10.0.2.2)
+# Allow Basic/HTTP WebDAV auth on the private QEMU SLIRP link (10.0.2.2)
 $WebClientReg = "HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters"
 if (Test-Path $WebClientReg) {
     Set-ItemProperty -Path $WebClientReg -Name "BasicAuthLevel" -Value 2 -Type DWord
     Set-ItemProperty -Path $WebClientReg -Name "FileSizeLimitInBytes" -Value 4294967295 -Type DWord
 }
 
-# 3. Disable hibernation, pagefile bloat, and visual animations
+# 4. Disable hibernation and visual animations
 powercfg /hibernate off
-powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c 2>$null
 
 $VisualFxKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects"
 New-Item -Path $VisualFxKey -Force | Out-Null
 Set-ItemProperty -Path $VisualFxKey -Name "VisualFXSetting" -Value 2 -Type DWord
 
-# 4. Install any staged offline Unity runtimes (VC++ AIO, DirectX Jun 2010, SPICE Guest Tools)
+# 5. Install any staged offline Unity runtimes (VC++ AIO, DirectX Jun 2010, SPICE Guest Tools)
 $RuntimeDir = "C:\PocketWin\Runtimes"
 if (Test-Path "$RuntimeDir\VC_redist.x64.exe") {
     Start-Process -Wait -FilePath "$RuntimeDir\VC_redist.x64.exe" -ArgumentList "/install /quiet /norestart"
@@ -73,10 +85,11 @@ if (Test-Path "$RuntimeDir\spice-guest-tools.exe") {
     Start-Process -Wait -FilePath "$RuntimeDir\spice-guest-tools.exe" -ArgumentList "/S"
 }
 
-# 5. Replace Windows Explorer shell with PocketWinShell.exe
-$WinlogonKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
-Set-ItemProperty -Path $WinlogonKey -Name "Shell" -Value "C:\PocketWin\PocketWinShell.exe" -Type String
-Set-ItemProperty -Path $WinlogonKey -Name "AutoRestartShell" -Value 0 -Type DWord
+# 6. Start the PocketWin shell at every logon via the Run key instead of replacing Winlogon's shell.
+$RunKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+New-Item -Path $RunKey -Force | Out-Null
+Set-ItemProperty -Path $RunKey -Name "PocketWinShell" -Value "C:\PocketWin\PocketWinShell.exe" -Type String
 
-Write-Host "[PocketWin] Shell replaced with C:\PocketWin\PocketWinShell.exe."
+Write-Host "[PocketWin] Shell registered in the Run key; explorer.exe retained as the Winlogon shell."
+Write-Host ("[PocketWin] Winlogon Shell value now: " + (Get-ItemProperty $WinlogonKey -Name Shell).Shell)
 Stop-Transcript
