@@ -104,6 +104,41 @@ jobs:
           rm -rf "$RUNNER_TEMP/utm_sysroot"
           ls -la ios/PocketWin/Sysroot
 
+      - name: Add usbredir/libusb frameworks the Sysroot artifact omits
+        working-directory: ios/PocketWin
+        env:
+          UTM_TAG: v5.0.9-2
+        run: |
+          # qemu-x86_64-softmmu and spice-client-glib-2.0.8 link usbredirparser, usbredirhost and
+          # usb-1.0.0, but UTM's published Sysroot artifact contains none of them, so the app installs
+          # and then dyld kills it before main():
+          #   Library not loaded: @rpath/usbredirparser.1.framework/usbredirparser.1
+          # UTM's own arm64 IPA ships them for the same architecture, so take them from a pinned
+          # release. Their dependency graph closes over themselves plus system libraries.
+          set -euo pipefail
+          need=no
+          for fw in usb-1.0.0 usbredirhost.1 usbredirparser.1; do
+            [ -d "Sysroot/Frameworks/$fw.framework" ] || need=yes
+          done
+          if [ "$need" = "no" ]; then
+            echo "usbredir frameworks already present"
+            exit 0
+          fi
+          curl -sL --retry 3 --max-time 900 -o "$RUNNER_TEMP/UTM.ipa" \
+            "https://github.com/utmapp/UTM/releases/download/${UTM_TAG}/UTM.ipa"
+          mkdir -p "$RUNNER_TEMP/utmframeworks"
+          unzip -q -o "$RUNNER_TEMP/UTM.ipa" \
+            'Payload/UTM.app/Frameworks/usb-1.0.0.framework/*' \
+            'Payload/UTM.app/Frameworks/usbredirhost.1.framework/*' \
+            'Payload/UTM.app/Frameworks/usbredirparser.1.framework/*' \
+            -d "$RUNNER_TEMP/utmframeworks"
+          for fw in usb-1.0.0 usbredirhost.1 usbredirparser.1; do
+            cp -R "$RUNNER_TEMP/utmframeworks/Payload/UTM.app/Frameworks/$fw.framework" Sysroot/Frameworks/
+            rm -rf "Sysroot/Frameworks/$fw.framework/_CodeSignature"
+          done
+          rm -f "$RUNNER_TEMP/UTM.ipa"
+          ls -d Sysroot/Frameworks/usb-1.0.0.framework Sysroot/Frameworks/usbredir*.framework
+
       - name: Prune Sysroot & Generate QEMU Xcode Project
         working-directory: ios/PocketWin
         run: |
