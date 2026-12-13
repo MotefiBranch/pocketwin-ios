@@ -111,6 +111,16 @@ void TriggerPowerOff() {
     }
 }
 
+// The guest desktop carries a Windows taskbar, and Unity's fullscreen mode leaves it visible on top
+// of the game. On a handheld that bar is pure noise, so hide it on every pass through the loop.
+void HideTaskbar() {
+    const wchar_t* classes[] = { L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd" };
+    for (const wchar_t* cls : classes) {
+        HWND tray = FindWindowW(cls, nullptr);
+        if (tray) ShowWindow(tray, SW_HIDE);
+    }
+}
+
 void LaunchRecoveryCmd() {
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -212,6 +222,7 @@ int wmain(int argc, wchar_t* argv[]) {
     int failStreak = 0;
     for (;;) {
         bool shouldExit = false;
+        HideTaskbar();
         int code = RunOnce(explicitManifest, dryRun, 30, shouldExit);
         if (dryRun && shouldExit) {
             std::wcout << L"[PocketWinShell] Dry run complete (code " << code << L")." << std::endl;
