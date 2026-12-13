@@ -25,7 +25,8 @@ PLAIN = {
 
 # Named keys usable in a chord, e.g. "shift+f10".
 NAMED = {"shift", "ctrl", "alt", "ret", "esc", "tab", "spc", "backspace", "delete",
-         "up", "down", "left", "right", "home", "end", "pgup", "pgdn"}
+         "up", "down", "left", "right", "home", "end", "pgup", "pgdn",
+         "meta_l", "meta_r", "kp_enter", "insert", "caps_lock"}
 NAMED |= {f"f{n}" for n in range(1, 13)}
 
 
@@ -43,12 +44,20 @@ def qcode_for(ch):
 
 
 def send_chord(qmp, chord, hold_ms=40):
-    """Send a '+'-joined chord such as 'shift+f10' or a single named key."""
+    """Send a '+'-joined chord such as 'shift+f10', 'meta_l+r', or a single named key."""
     names = [n.strip().lower() for n in chord.split("+") if n.strip()]
+    keys = []
     for name in names:
-        if name not in NAMED:
+        if name in NAMED:
+            keys.append({"type": "qcode", "data": name})
+        elif len(name) == 1:
+            # A bare character inside a chord, e.g. the 'r' in meta_l+r.
+            code, shift = qcode_for(name)
+            if shift:
+                keys.append({"type": "qcode", "data": "shift"})
+            keys.append({"type": "qcode", "data": code})
+        else:
             raise ValueError(f"unknown key name {name!r}; known: {sorted(NAMED)}")
-    keys = [{"type": "qcode", "data": n} for n in names]
     qmp.cmd("send-key", keys=keys, **{"hold-time": hold_ms})
 
 
