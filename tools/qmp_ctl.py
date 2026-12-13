@@ -31,6 +31,7 @@ def main():
     ap.add_argument("--wait", type=float, default=0.0, help="seconds to sleep before acting")
     ap.add_argument("--move", help="absolute pointer move to X,Y (needs usb-tablet in the VM)")
     ap.add_argument("--click", help="absolute left click at X,Y (needs usb-tablet in the VM)")
+    ap.add_argument("--drag", help="press-drag-release from x1,y1 to x2,y2 (touch-style swipe)")
     ap.add_argument("--screen", default="1024x768", help="guest resolution for pointer scaling")
     ap.add_argument("--delay", type=float, default=0.8, help="seconds between actions")
     ap.add_argument("--status", action="store_true", help="print guest run state")
@@ -77,7 +78,7 @@ def main():
         print(f"[qmp] key {chord}")
         time.sleep(args.delay)
 
-    if args.move or args.click:
+    if args.move or args.click or args.drag:
         try:
             width, height = (int(v) for v in args.screen.lower().split("x"))
         except ValueError:
@@ -100,11 +101,48 @@ def main():
         if args.click:
             pointer_to(args.click)
             time.sleep(0.3)
+            # Press and release must be separate events with a real hold between them. Batched
+            # together, Windows sees the pair as a hover and the button never fires.
             q.cmd("input-send-event", events=[
                 {"type": "btn", "data": {"down": True, "button": "left"}},
+            ])
+            time.sleep(0.15)
+            q.cmd("input-send-event", events=[
                 {"type": "btn", "data": {"down": False, "button": "left"}},
             ])
             print(f"[qmp] click {args.click}")
+            time.sleep(args.delay)
+
+        if args.drag:
+            parts = args.drag.replace(" ", "").split(",")
+            if len(parts) != 4:
+                raise SystemExit("--drag must be x1,y1,x2,y2")
+            x1, y1, x2, y2 = (int(v) for v in parts)
+
+            def send_abs(x, y):
+                ax = int(round(x * 32767 / max(1, width - 1)))
+                ay = int(round(y * 32767 / max(1, height - 1)))
+                q.cmd("input-send-event", events=[
+                    {"type": "abs", "data": {"axis": "x", "value": ax}},
+                    {"type": "abs", "data": {"axis": "y", "value": ay}},
+                ])
+
+            # A swipe has to look like a held drag: move to the start, press, walk across in
+            # steps (games sample intermediate positions for gesture recognition), then release.
+            send_abs(x1, y1)
+            time.sleep(0.3)
+            q.cmd("input-send-event", events=[
+                {"type": "btn", "data": {"down": True, "button": "left"}},
+            ])
+            steps = 12
+            for i in range(1, steps + 1):
+                send_abs(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps)
+                time.sleep(0.04)
+            time.sleep(0.1)
+            q.cmd("input-send-event", events=[
+                {"type": "btn", "data": {"down": False, "button": "left"}},
+            ])
+            print(f"[qmp] drag {x1},{y1} -> {x2},{y2}")
             time.sleep(args.delay)
 
     for text in args.type:
