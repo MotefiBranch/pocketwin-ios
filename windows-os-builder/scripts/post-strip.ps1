@@ -66,6 +66,19 @@ if (Test-Path $WebClientReg) {
 # 4. Disable hibernation and visual animations
 powercfg /hibernate off
 
+# Suppress the "Networks" flyout. On first logon Windows pops the network-discovery prompt, and it
+# opens *over* the running game because our shell never takes focus away from it. This key is HKLM,
+# so it has to be set here - a standard user cannot write it later.
+New-Item -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Network" -Force | Out-Null
+Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Network" -Name "NewNetworkWindowOff" -Value 1 -Type DWord
+# The guest sits on QEMU's SLIRP link, which Windows classifies as an unidentified public network;
+# marking it private keeps discovery prompts and firewall blocks from interfering with the share.
+try {
+    Get-NetConnectionProfile -ErrorAction Stop | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction Stop
+} catch {
+    Write-Host ("[PocketWin] Network profile left unchanged: " + $_.Exception.Message)
+}
+
 $VisualFxKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects"
 New-Item -Path $VisualFxKey -Force | Out-Null
 Set-ItemProperty -Path $VisualFxKey -Name "VisualFXSetting" -Value 2 -Type DWord

@@ -206,21 +206,29 @@ int wmain(int argc, wchar_t* argv[]) {
 
     std::wcout << L"[PocketWinShell] Booted; waiting for a game to launch." << std::endl;
 
-    // Stay resident. When a game exits this process is the only UI the user has, and Winlogon has
-    // already handed the session to us, so returning would leave a bare desktop. Loop for the next
-    // launch instead. A non-zero exit code breaks the loop so a crashing title cannot spin forever.
+    // Stay resident. Winlogon has handed this session to us, so returning leaves the user staring at a
+    // bare desktop with no way back - a worse outcome than any failure we might retry through. A game
+    // that crashes, is force-closed, or fails to start therefore only pauses the loop; it never ends it.
+    int failStreak = 0;
     for (;;) {
         bool shouldExit = false;
         int code = RunOnce(explicitManifest, dryRun, 30, shouldExit);
-        if (shouldExit || code != 0) {
-            std::wcout << L"[PocketWinShell] Stopping (code " << code << L")." << std::endl;
-            if (code == -1) return 2;
-            if (code == -3) return 3;
-            if (code == -4) return 4;
-            return code;
+        if (dryRun && shouldExit) {
+            std::wcout << L"[PocketWinShell] Dry run complete (code " << code << L")." << std::endl;
+            return 0;
         }
-        std::wcout << L"[PocketWinShell] Game exited cleanly; idling for the next launch."
-                   << std::endl;
-        Sleep(2000);
+        if (code == 0) {
+            failStreak = 0;
+            std::wcout << L"[PocketWinShell] Game exited cleanly; idling for the next launch."
+                       << std::endl;
+            Sleep(1000);
+            continue;
+        }
+        ++failStreak;
+        // Back off so a title that dies instantly on launch cannot saturate the guest's CPU.
+        int backoffMs = (failStreak > 3) ? 15000 : 3000;
+        std::wcout << L"[PocketWinShell] Launch problem (code " << code << L", streak " << failStreak
+                   << L"); retrying in " << backoffMs << L" ms." << std::endl;
+        Sleep(backoffMs);
     }
 }
