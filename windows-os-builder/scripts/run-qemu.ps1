@@ -97,6 +97,11 @@ $qemuArgs = @(
     # falls back to QXL's partial VGA compat, which renders black during Setup.
     "-vga", $Vga,
     "-rtc", "base=localtime",
+    # Absolute pointing device. PS/2 is relative-only, so scripted clicks land wherever the
+    # accumulated delta happens to put them; usb-tablet gives 1:1 absolute coordinates, which is
+    # what makes QMP able to click a specific button in a game menu. The phone's touch is absolute too.
+    "-device", "qemu-xhci",
+    "-device", "usb-tablet",
     "-qmp", "tcp:127.0.0.1:$QmpPort,server=on,wait=off"
 )
 

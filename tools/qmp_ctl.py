@@ -29,12 +29,16 @@ def main():
         help="ordered actions separated by ';' - e.g. \"key:esc; key:meta_l+r; sleep:2; type:cmd; key:ret\"",
     )
     ap.add_argument("--wait", type=float, default=0.0, help="seconds to sleep before acting")
+    ap.add_argument("--move", help="absolute pointer move to X,Y (needs usb-tablet in the VM)")
+    ap.add_argument("--click", help="absolute left click at X,Y (needs usb-tablet in the VM)")
+    ap.add_argument("--screen", default="1024x768", help="guest resolution for pointer scaling")
     ap.add_argument("--delay", type=float, default=0.8, help="seconds between actions")
     ap.add_argument("--status", action="store_true", help="print guest run state")
     args = ap.parse_args()
 
-    if not (args.key or args.type or args.shot or args.status or args.script):
-        ap.error("nothing to do: pass --shot, --key, --type, --script or --status")
+    if not (args.key or args.type or args.shot or args.status or args.script
+            or args.move or args.click):
+        ap.error("nothing to do: pass --shot, --key, --type, --script, --move, --click or --status")
 
     try:
         q = QMP(args.port)
@@ -72,6 +76,36 @@ def main():
         qcode.send_chord(q, chord)
         print(f"[qmp] key {chord}")
         time.sleep(args.delay)
+
+    if args.move or args.click:
+        try:
+            width, height = (int(v) for v in args.screen.lower().split("x"))
+        except ValueError:
+            raise SystemExit("--screen must look like 1024x768")
+
+        def pointer_to(target):
+            x, y = (int(v) for v in target.split(","))
+            # usb-tablet reports absolute coordinates on a 0..32767 scale across the screen.
+            ax = int(round(x * 32767 / max(1, width - 1)))
+            ay = int(round(y * 32767 / max(1, height - 1)))
+            q.cmd("input-send-event", events=[
+                {"type": "abs", "data": {"axis": "x", "value": ax}},
+                {"type": "abs", "data": {"axis": "y", "value": ay}},
+            ])
+            print(f"[qmp] pointer -> {x},{y}")
+
+        if args.move:
+            pointer_to(args.move)
+            time.sleep(args.delay)
+        if args.click:
+            pointer_to(args.click)
+            time.sleep(0.3)
+            q.cmd("input-send-event", events=[
+                {"type": "btn", "data": {"down": True, "button": "left"}},
+                {"type": "btn", "data": {"down": False, "button": "left"}},
+            ])
+            print(f"[qmp] click {args.click}")
+            time.sleep(args.delay)
 
     for text in args.type:
         n = qcode.type_text(q, text)

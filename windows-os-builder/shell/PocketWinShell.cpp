@@ -9,6 +9,18 @@
 
 namespace {
 
+// The shell is a console-subsystem app, which keeps wcout diagnostics cheap, but a visible console
+// window sitting over a game looks broken. Hide the window and redirect the streams to a log file
+// so behaviour stays inspectable at C:\PocketWin\shell.log.
+void DetachConsoleToLog() {
+    if (HWND console = GetConsoleWindow()) {
+        ShowWindow(console, SW_HIDE);
+    }
+    FILE* sink = nullptr;
+    freopen_s(&sink, "C:\\PocketWin\\shell.log", "a", stdout);
+    freopen_s(&sink, "C:\\PocketWin\\shell.log", "a", stderr);
+}
+
 std::string ReadAllBytes(const std::wstring& path) {
     HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -111,45 +123,36 @@ void LaunchRecoveryCmd() {
     }
 }
 
-}  // namespace
-
-int wmain(int argc, wchar_t* argv[]) {
-    bool dryRun = false;
-    std::wstring explicitManifest;
-
-    for (int i = 1; i < argc; ++i) {
-        std::wstring arg = argv[i];
-        if (arg == L"--dry-run") {
-            dryRun = true;
-        } else if (arg == L"--manifest" && i + 1 < argc) {
-            explicitManifest = argv[++i];
-        }
-    }
-
-    std::wcout << L"[PocketWinShell] Booted as Windows shell replacement.\n";
-    std::wcout << L"[PocketWinShell] Waiting for launch manifest...\n";
-
-    std::wstring manifestPath = WaitForManifest(explicitManifest, dryRun ? 2 : 30);
+/// Resolves the manifest and runs the target once. Returns the target exit code, or -1 when no
+/// manifest appeared, -3 when it was malformed, -4 when the target could not be created.
+/// `shouldExit` tells the caller the loop must stop (no manifest, error, dry run, or power-off).
+int RunOnce(const std::wstring& explicitManifest, bool dryRun, int timeoutSec, bool& shouldExit) {
+    shouldExit = false;
+    std::wstring manifestPath = WaitForManifest(explicitManifest, dryRun ? 2 : timeoutSec);
     if (manifestPath.empty()) {
-        std::wcerr << L"[PocketWinShell] Timed out waiting for _launch.json. Launching fallback cmd.exe.\n";
+        std::wcerr << L"[PocketWinShell] Timed out waiting for _launch.json." << std::endl;
         if (!dryRun) LaunchRecoveryCmd();
-        return 2;
+        shouldExit = true;
+        return -1;
     }
 
     std::string rawJson = ReadAllBytes(manifestPath);
     pocketwin::ParseResult parsed = pocketwin::ParseLaunchManifestJson(rawJson);
     if (!parsed.ok) {
-        std::wcerr << L"[PocketWinShell] Invalid manifest (" << manifestPath << L"): " << parsed.error << L"\n";
+        std::wcerr << L"[PocketWinShell] Invalid manifest (" << manifestPath << L"): "
+                   << parsed.error << std::endl;
         if (!dryRun) LaunchRecoveryCmd();
-        return 3;
+        shouldExit = true;
+        return -3;
     }
 
     const auto& m = parsed.manifest;
     std::wstring cmdLine = pocketwin::BuildProcessCommandLine(m.exePath, m.args);
-    std::wcout << L"[PocketWinShell] Launching: " << cmdLine << L"\n";
+    std::wcout << L"[PocketWinShell] Launching: " << cmdLine << std::endl;
 
     if (dryRun) {
-        std::wcout << L"[PocketWinShell] --dry-run active; skipping CreateProcessW and shutdown.\n";
+        std::wcout << L"[PocketWinShell] --dry-run active; skipping CreateProcessW." << std::endl;
+        shouldExit = true;
         return 0;
     }
 
@@ -161,9 +164,10 @@ int wmain(int argc, wchar_t* argv[]) {
     if (!CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
                         CREATE_UNICODE_ENVIRONMENT, nullptr, workDir, &si, &pi)) {
         DWORD err = GetLastError();
-        std::wcerr << L"[PocketWinShell] CreateProcessW failed with error " << err << L"\n";
+        std::wcerr << L"[PocketWinShell] CreateProcessW failed with error " << err << std::endl;
         if (m.debugShell) LaunchRecoveryCmd();
-        return 4;
+        shouldExit = true;
+        return -4;
     }
 
     WaitForSingleObject(pi.hProcess, INFINITE);
@@ -172,13 +176,51 @@ int wmain(int argc, wchar_t* argv[]) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
 
-    std::wcout << L"[PocketWinShell] Target exited with code " << exitCode << L"\n";
+    std::wcout << L"[PocketWinShell] Target exited with code " << exitCode << std::endl;
 
     if (m.debugShell) {
         LaunchRecoveryCmd();
     } else if (m.autoShutdown) {
         TriggerPowerOff();
+        shouldExit = true;
     }
 
     return static_cast<int>(exitCode);
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t* argv[]) {
+    DetachConsoleToLog();
+
+    bool dryRun = false;
+    std::wstring explicitManifest;
+    for (int i = 1; i < argc; ++i) {
+        std::wstring arg = argv[i];
+        if (arg == L"--dry-run") {
+            dryRun = true;
+        } else if (arg == L"--manifest" && i + 1 < argc) {
+            explicitManifest = argv[++i];
+        }
+    }
+
+    std::wcout << L"[PocketWinShell] Booted; waiting for a game to launch." << std::endl;
+
+    // Stay resident. When a game exits this process is the only UI the user has, and Winlogon has
+    // already handed the session to us, so returning would leave a bare desktop. Loop for the next
+    // launch instead. A non-zero exit code breaks the loop so a crashing title cannot spin forever.
+    for (;;) {
+        bool shouldExit = false;
+        int code = RunOnce(explicitManifest, dryRun, 30, shouldExit);
+        if (shouldExit || code != 0) {
+            std::wcout << L"[PocketWinShell] Stopping (code " << code << L")." << std::endl;
+            if (code == -1) return 2;
+            if (code == -3) return 3;
+            if (code == -4) return 4;
+            return code;
+        }
+        std::wcout << L"[PocketWinShell] Game exited cleanly; idling for the next launch."
+                   << std::endl;
+        Sleep(2000);
+    }
 }
