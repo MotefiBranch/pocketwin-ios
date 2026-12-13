@@ -5,6 +5,7 @@ struct LibraryView: View {
     @EnvironmentObject private var library: GameLibraryStore
     @EnvironmentObject private var jitManager: JITManager
     @EnvironmentObject private var sharedServer: SharedFolderServer
+    @EnvironmentObject private var imageFetcher: ImageFetcher
 
     @State private var searchText = ""
     @State private var showingImporter = false
@@ -115,6 +116,27 @@ struct LibraryView: View {
         }
     }
 
+    private var statusDetail: String {
+        switch imageFetcher.state {
+        case .downloading:
+            return "Downloading base image…"
+        case .finished:
+            return "Base image staged • \(EntitlementProbe.summary())"
+        case .failed(let reason):
+            return "Image download failed: \(reason)"
+        case .idle:
+            return library.hasBaseImage
+                ? "Base OS ready • Z:\\ on :\(sharedServer.port) • \(EntitlementProbe.summary())"
+                : "Missing pocketwin-base.qcow2 in System folder"
+        }
+    }
+
+    private func byteString(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: bytes)
+    }
+
     private var statusBanner: some View {
         HStack(spacing: 12) {
             Circle()
@@ -124,12 +146,20 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(jitTitle)
                     .font(.subheadline.weight(.semibold))
-                Text(library.hasBaseImage
-                     ? "Base OS ready • Z:\\ on :\(sharedServer.port) • \(EntitlementProbe.summary())"
-                     : "Missing pocketwin-base.qcow2 in System folder")
+                Text(statusDetail)
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+
+                if case let .downloading(received, expected) = imageFetcher.state {
+                    ProgressView(value: expected > 0 ? Double(received) / Double(expected) : nil)
+                        .tint(.indigo)
+                    Text(expected > 0
+                         ? "\(byteString(received)) of \(byteString(expected))"
+                         : byteString(received))
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer()
