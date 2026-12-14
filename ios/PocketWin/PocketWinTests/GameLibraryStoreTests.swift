@@ -116,7 +116,11 @@ final class GameLibraryStoreTests: XCTestCase {
     }
 
     func testMemoryBudgetClampsToHalfOfAvailable() {
-        XCTAssertEqual(MemoryBudget.clamp(requestedMB: 4096, availableBytes: 3_000 * 1024 * 1024), 1280)
+        // available 3000 MB would allow 1280 by the half rule, but the hard
+        // ceiling is maxGuestMB (1024): jetsam kills the app at ~2.35 GB
+        // footprint on a 4 GB device.
+        XCTAssertEqual(MemoryBudget.clamp(requestedMB: 4096, availableBytes: 3_000 * 1024 * 1024), 1024)
+        XCTAssertEqual(MemoryBudget.clamp(requestedMB: 2048, availableBytes: 8_000 * 1024 * 1024), 1024)
         XCTAssertEqual(MemoryBudget.clamp(requestedMB: 1024, availableBytes: 8_000 * 1024 * 1024), 1024)
         XCTAssertEqual(MemoryBudget.clamp(requestedMB: 1024, availableBytes: 400 * 1024 * 1024), 512)
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct EmulatorSessionView: View {
     @EnvironmentObject private var library: GameLibraryStore
@@ -72,6 +73,8 @@ struct EmulatorSessionView: View {
         .task {
             await startSession()
         }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
 
     private var topHudBar: some View {
@@ -210,7 +213,8 @@ struct EmulatorSessionView: View {
             jitActive: jitManager.state == .active,
             sharedPort: sharedServer.port
         )
-        appendLog("[Preflight] \(EntitlementProbe.summary()) • RAM \(config.memoryMB) MB")
+        let availMB = Int(pocketwin_available_memory() / (1024 * 1024))
+        appendLog("[Preflight] \(EntitlementProbe.summary()) • RAM \(config.memoryMB) MB • avail \(availMB) MB")
         do {
             try await backend.start(config: config)
         } catch {

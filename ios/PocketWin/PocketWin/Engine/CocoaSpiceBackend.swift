@@ -11,13 +11,20 @@ final class SpiceMetalViewContainer: UIView {
     private(set) var renderer: CSMetalRenderer?
     private weak var boundDisplay: CSDisplay?
 
+    /// Touch callbacks deliver positions in guest framebuffer pixels.
+    var onTouchDown: (@MainActor (CGPoint) -> Void)?
+    var onTouchMove: (@MainActor (CGPoint) -> Void)?
+    var onTouchUp: (@MainActor (CGPoint) -> Void)?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
+        isMultipleTouchEnabled = false
         mtkView.translatesAutoresizingMaskIntoConstraints = false
         mtkView.device = MTLCreateSystemDefaultDevice()
         mtkView.isPaused = false
         mtkView.enableSetNeedsDisplay = false
+        mtkView.isUserInteractionEnabled = false
         addSubview(mtkView)
         NSLayoutConstraint.activate([
             mtkView.topAnchor.constraint(equalTo: topAnchor),
@@ -35,6 +42,11 @@ final class SpiceMetalViewContainer: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateViewport()
+    }
+
     func attach(display: CSDisplay?) {
         if boundDisplay === display { return }
         if let old = boundDisplay, let renderer {
@@ -44,6 +56,55 @@ final class SpiceMetalViewContainer: UIView {
         if let display, let renderer {
             display.addRenderer(renderer)
         }
+        updateViewport()
+    }
+
+    /// Guest framebuffer drawn 1:1 in drawable pixels, centred. The touch
+    /// mapping below inverts exactly this transform.
+    private func updateViewport() {
+        guard let renderer, let display = boundDisplay else { return }
+        let ds = mtkView.drawableSize
+        let gs = display.displaySize
+        guard ds.width > 0, ds.height > 0, gs.width > 0, gs.height > 0 else { return }
+        let scale: CGFloat = 1.0
+        let origin = CGPoint(x: (ds.width - gs.width * scale) / 2.0,
+                             y: (ds.height - gs.height * scale) / 2.0)
+        renderer.viewportScale = scale
+        renderer.viewportOrigin = origin
+    }
+
+    private func guestPoint(for touch: UITouch) -> CGPoint? {
+        guard let display = boundDisplay, let renderer else { return nil }
+        let gs = display.displaySize
+        let b = mtkView.bounds.size
+        let ds = mtkView.drawableSize
+        guard gs.width > 0, gs.height > 0, b.width > 0, b.height > 0, ds.width > 0, ds.height > 0 else { return nil }
+        let p = touch.location(in: mtkView)
+        let px = CGPoint(x: p.x * ds.width / b.width, y: p.y * ds.height / b.height)
+        let scale = max(renderer.viewportScale, 0.001)
+        let origin = renderer.viewportOrigin
+        let g = CGPoint(x: (px.x - origin.x) / scale, y: (px.y - origin.y) / scale)
+        return CGPoint(x: min(max(g.x, 0), gs.width - 1), y: min(max(g.y, 0), gs.height - 1))
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first, let p = guestPoint(for: t) else { return }
+        onTouchDown?(p)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first, let p = guestPoint(for: t) else { return }
+        onTouchMove?(p)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first, let p = guestPoint(for: t) else { return }
+        onTouchUp?(p)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first, let p = guestPoint(for: t) else { return }
+        onTouchUp?(p)
     }
 
     deinit {
@@ -55,15 +116,26 @@ final class SpiceMetalViewContainer: UIView {
 
 struct SpiceMetalDisplayView: UIViewRepresentable {
     let display: CSDisplay?
+    var onTouchDown: (@MainActor (CGPoint) -> Void)?
+    var onTouchMove: (@MainActor (CGPoint) -> Void)?
+    var onTouchUp: (@MainActor (CGPoint) -> Void)?
 
     func makeUIView(context: Context) -> SpiceMetalViewContainer {
         let view = SpiceMetalViewContainer(frame: .zero)
+        wire(view)
         view.attach(display: display)
         return view
     }
 
     func updateUIView(_ uiView: SpiceMetalViewContainer, context: Context) {
+        wire(uiView)
         uiView.attach(display: display)
+    }
+
+    private func wire(_ view: SpiceMetalViewContainer) {
+        view.onTouchDown = onTouchDown
+        view.onTouchMove = onTouchMove
+        view.onTouchUp = onTouchUp
     }
 }
 
@@ -86,7 +158,12 @@ final class CocoaSpiceQEMUBackend: NSObject, VMBackend, ObservableObject {
     private var currentButtonMask: CSInputButton = []
 
     var displayView: AnyView {
-        AnyView(SpiceMetalDisplayView(display: primaryDisplay))
+        AnyView(SpiceMetalDisplayView(
+            display: primaryDisplay,
+            onTouchDown: { [weak self] p in self?.sendTouchDown(at: p) },
+            onTouchMove: { [weak self] p in self?.sendTouchMove(to: p) },
+            onTouchUp: { [weak self] p in self?.sendTouchUp(at: p) }
+        ))
     }
 
     func start(config: VMConfiguration) async throws {
@@ -212,6 +289,9 @@ final class CocoaSpiceQEMUBackend: NSObject, VMBackend, ObservableObject {
             input.requestMouseMode(true)
         }
         input.sendMouseMotion(currentButtonMask, relativePoint: CGPoint(x: dx, y: dy))
+        if let cur = virtualCursor {
+            virtualCursor = CGPoint(x: cur.x + CGFloat(dx), y: cur.y + CGFloat(dy))
+        }
     }
 
     func sendMouseButton(button: Int, down: Bool) {
@@ -223,6 +303,54 @@ final class CocoaSpiceQEMUBackend: NSObject, VMBackend, ObservableObject {
             currentButtonMask.remove(csButton)
         }
         input.sendMouseButton(csButton, mask: currentButtonMask, pressed: down)
+    }
+
+    // MARK: - Touch → absolute pointer
+
+    /// Approximate guest cursor position for the relative-mouse fallback
+    /// (used when the SPICE server refuses absolute / client mouse mode).
+    private var virtualCursor: CGPoint?
+
+    private func guestDisplaySize() -> CGSize {
+        primaryDisplay?.displaySize ?? CGSize(width: 1024, height: 768)
+    }
+
+    private func sendPointer(to target: CGPoint) {
+        guard let input = spiceInput else { return }
+        if input.serverModeCursor {
+            // Still in relative (server) mode: emit a relative delta from a
+            // virtual cursor that starts at the middle of the display.
+            let gs = guestDisplaySize()
+            let cur = virtualCursor ?? CGPoint(x: gs.width / 2, y: gs.height / 2)
+            let delta = CGPoint(x: target.x - cur.x, y: target.y - cur.y)
+            if abs(delta.x) > 0.01 || abs(delta.y) > 0.01 {
+                input.sendMouseMotion(currentButtonMask, relativePoint: delta)
+            }
+            virtualCursor = target
+            return
+        }
+        input.sendMousePosition(currentButtonMask, absolutePoint: target)
+    }
+
+    func sendTouchDown(at point: CGPoint) {
+        guard let input = spiceInput else { return }
+        if input.serverModeCursor {
+            input.requestMouseMode(false) // ask for absolute mode; may be refused
+        }
+        currentButtonMask.insert(.left)
+        sendPointer(to: point)
+        input.sendMouseButton(.left, mask: currentButtonMask, pressed: true)
+    }
+
+    func sendTouchMove(to point: CGPoint) {
+        sendPointer(to: point)
+    }
+
+    func sendTouchUp(at point: CGPoint) {
+        guard let input = spiceInput else { return }
+        sendPointer(to: point)
+        currentButtonMask.remove(.left)
+        input.sendMouseButton(.left, mask: currentButtonMask, pressed: false)
     }
 
     private func sendQMPCommand(_ payload: String) {
@@ -245,6 +373,9 @@ final class CocoaSpiceQEMUBackend: NSObject, VMBackend, ObservableObject {
 
     private func appendLog(_ line: String) {
         statusLog.append(line)
+        // Also goes to the unified log so `pymobiledevice3 syslog live` can read
+        // on-device diagnostics (QEMU args, memory clamp, SPICE events).
+        NSLog("[PocketWin] %@", line)
         onLogAppend?(line)
     }
 }
@@ -266,6 +397,7 @@ extension CocoaSpiceQEMUBackend: CSConnectionDelegate {
     nonisolated func spiceInputAvailable(_ connection: CSConnection, input: CSInput) {
         Task { @MainActor in
             self.spiceInput = input
+            input.requestMouseMode(false) // prefer touch-friendly absolute mode
             self.appendLog("[SPICE] Input channel ready.")
         }
     }
