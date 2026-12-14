@@ -124,7 +124,10 @@ final class CocoaSpiceQEMUBackend: NSObject, VMBackend, ObservableObject {
             args.insert(contentsOf: ["-L", qemuShareDir], at: 0)
         }
         args.append(contentsOf: [
-            "-spice", "unix=on,addr=\(spiceURL.path),disable-ticketing=on",
+            // gl=off must be explicit: the iOS SPICE early-init parses the "gl"
+            // option with qapi_bool_parse() and dereferences a NULL when it is
+            // absent, which faults before qemu_init ever returns.
+            "-spice", "unix=on,addr=\(spiceURL.path),disable-ticketing=on,gl=off",
             "-qmp", "unix:\(qmpURL.path),server=on,wait=off",
             "-device", "virtio-serial-pci",
             "-chardev", "spicevmc,id=vdagent,name=vdagent",
