@@ -15,7 +15,7 @@ on:
 jobs:
   test-simulator:
     name: Run Swift XCTests (iOS Simulator)
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
@@ -44,7 +44,7 @@ jobs:
   build-device-ipa:
     name: Build Embedded-QEMU Unsigned IPA (arm64)
     needs: test-simulator
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
