@@ -100,12 +100,13 @@ final class CocoaSpiceQEMUBackend: NSObject, VMBackend, ObservableObject {
         appendLog("[QEMU] Preparing SPICE & QMP sockets...")
 
         let tmpDir = FileManager.default.temporaryDirectory
-        let sessionTag = UUID().uuidString.prefix(8)
-        // UNIX sun_path is capped (~104 bytes) and the iOS container path already
-        // eats ~80 of them, so QEMU must bind relative to its CWD (the tmp dir set
-        // by PocketWinQEMUHost before qemu_init). The app connects via the absolute URL.
-        let spiceName = "pw-spice-\(sessionTag).sock"
-        let qmpName = "pw-qmp-\(sessionTag).sock"
+        let sessionTag = UUID().uuidString.prefix(6)
+        // UNIX sun_path is capped (~104 bytes incl. NUL). QEMU binds relative to its
+        // CWD (the tmp dir set by PocketWinQEMUHost before qemu_init), but the app's
+        // SPICE/QMP clients connect by absolute path, and the iOS container prefix is
+        // already ~89 bytes, so keep the file names tiny: 89 + 13 = 102.
+        let spiceName = "s-\(sessionTag).sock"
+        let qmpName = "q-\(sessionTag).sock"
         let spiceURL = tmpDir.appendingPathComponent(spiceName)
         let qmpURL = tmpDir.appendingPathComponent(qmpName)
         try? FileManager.default.removeItem(at: spiceURL)

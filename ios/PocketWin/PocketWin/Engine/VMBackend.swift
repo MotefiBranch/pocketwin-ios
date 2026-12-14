@@ -72,8 +72,8 @@ enum QEMUCommandLineBuilder {
             "-global", "qxl-vga.xres=\(config.resolution.width)",
             "-global", "qxl-vga.yres=\(config.resolution.height)",
             "-global", "qxl-vga.vgamem_mb=64",
-            "-rtc", "base=localtime",
-            "-no-reboot"
+            "-rtc", "base=localtime"
+            // No -no-reboot: it kills the VM on any guest reset (e.g. Windows finishing setup).
         ]
     }
 }
