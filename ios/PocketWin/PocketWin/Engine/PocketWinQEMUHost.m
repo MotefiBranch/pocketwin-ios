@@ -2,6 +2,7 @@
 
 #import <dlfcn.h>
 #import <fcntl.h>
+#import <limits.h>
 #import <pthread.h>
 #import <stdio.h>
 #import <stdlib.h>
@@ -79,6 +80,11 @@ static void *pw_qemu_thread_entry(void *ctx) {
         argv[i + 1] = self->_argv[i].UTF8String;
     }
 
+    // -spice/-qmp unix sockets are passed as bare filenames because the absolute
+    // iOS container path exceeds sun_path; bind them from the app's tmp dir.
+    char cwdBuf[PATH_MAX];
+    const char *oldCwd = getcwd(cwdBuf, sizeof(cwdBuf));
+    chdir(NSTemporaryDirectory().fileSystemRepresentation);
     int savedErr = pw_redirect_stderr(self->_argv);
     int initRet = self->_qemuInit(argc, argv, envp);
     if (initRet == 0) {
@@ -86,6 +92,7 @@ static void *pw_qemu_thread_entry(void *ctx) {
         self->_qemuCleanup();
     }
     self->_exitStatus = initRet;
+    if (oldCwd) chdir(oldCwd);
     pw_restore_stderr(savedErr);
 
     free(argv);
