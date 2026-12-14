@@ -53,8 +53,10 @@ enum QEMUCommandLineBuilder {
             : 1
         // UTM's iOS build rule for a non-entitled (debugger-enabled) JIT:
         // split-wx=on uses the fork's mach_vm_remap mirror; plain MAP_JIT faults
-        // with EINVAL. tb-size mirrors UTM's memory/4 default.
-        let tbSizeMiB = max(64, config.memoryMB / 4)
+        // with EINVAL. UTM sizes tb at memory/4, but that pushed the jetsam
+        // footprint too close to the ~2.35 GB limit once guest RAM went to
+        // 1536 MB, so tb is capped at 128 MB (measured enough for Windows boot).
+        let tbSizeMiB = max(64, min(128, config.memoryMB / 8))
         return [
             "-display", "none",
             "-machine", "q35",
