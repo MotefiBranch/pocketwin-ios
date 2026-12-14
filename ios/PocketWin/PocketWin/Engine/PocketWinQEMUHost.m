@@ -1,8 +1,39 @@
 #import "PocketWinQEMUHost.h"
 
 #import <dlfcn.h>
+#import <fcntl.h>
 #import <pthread.h>
+#import <stdio.h>
 #import <stdlib.h>
+#import <unistd.h>
+
+// QEMU's error_report()/warn_report() write to stderr, which on iOS is discarded.
+// Redirect fd 2 into Documents/qemu-stderr.log for the lifetime of qemu_init so
+// option/init rejections ("Invalid parameter ...", spice errors) are readable.
+static int pw_redirect_stderr(NSArray<NSString *> *argv) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (docs.length == 0) return -1;
+    NSString *logPath = [docs stringByAppendingPathComponent:@"qemu-stderr.log"];
+    int fd = open(logPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    int saved = dup(STDERR_FILENO);
+    if (saved >= 0) {
+        dup2(fd, STDERR_FILENO);
+        dprintf(STDERR_FILENO, "argv:");
+        for (NSString *a in argv) dprintf(STDERR_FILENO, " %s", a.UTF8String);
+        dprintf(STDERR_FILENO, "\n");
+    }
+    close(fd);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    return saved;
+}
+
+static void pw_restore_stderr(int saved) {
+    if (saved >= 0) {
+        dup2(saved, STDERR_FILENO);
+        close(saved);
+    }
+}
 
 typedef int (*pw_qemu_init_fn)(int, const char * _Nonnull [], const char * _Nonnull []);
 typedef void (*pw_qemu_main_loop_fn)(void);
@@ -48,12 +79,14 @@ static void *pw_qemu_thread_entry(void *ctx) {
         argv[i + 1] = self->_argv[i].UTF8String;
     }
 
+    int savedErr = pw_redirect_stderr(self->_argv);
     int initRet = self->_qemuInit(argc, argv, envp);
     if (initRet == 0) {
         self->_qemuMainLoop();
         self->_qemuCleanup();
     }
     self->_exitStatus = initRet;
+    pw_restore_stderr(savedErr);
 
     free(argv);
     free(envp);
