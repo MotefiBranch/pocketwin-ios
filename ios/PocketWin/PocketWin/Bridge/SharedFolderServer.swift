@@ -22,6 +22,15 @@ struct WebDAVHTTPResponse: Equatable {
     }
 }
 
+/// A handler reply is either a small in-memory response or a file to stream.
+/// GET/HEAD must stream: loading whole files with Data(contentsOf:) blew the
+/// jetsam per-process limit (~2.4 GB) the moment a Unity game started reading
+/// its assets over Z:.
+enum WebDAVReply {
+    case response(WebDAVHTTPResponse)
+    case file(url: URL, size: Int64, sendBody: Bool)
+}
+
 struct WebDAVHandler {
     let sharedRoot: URL
     let gamesRoot: URL
@@ -68,10 +77,10 @@ struct WebDAVHandler {
         return url
     }
 
-    func handleRequest(method: String, path: String, headers: [String: String], body: Data) -> WebDAVHTTPResponse {
+    func handleRequest(method: String, path: String, headers: [String: String], body: Data) -> WebDAVReply {
         let upper = method.uppercased()
         if upper == "OPTIONS" {
-            return WebDAVHTTPResponse(
+            return .response(WebDAVHTTPResponse(
                 statusCode: 200,
                 statusText: "OK",
                 headers: [
@@ -80,60 +89,56 @@ struct WebDAVHandler {
                     "MS-Author-Via": "DAV"
                 ],
                 body: Data()
-            )
+            ))
         }
 
         guard let targetURL = resolveSafeURL(for: path) else {
-            return WebDAVHTTPResponse(statusCode: 403, statusText: "Forbidden", headers: [:], body: Data())
+            return .response(WebDAVHTTPResponse(statusCode: 403, statusText: "Forbidden", headers: [:], body: Data()))
         }
 
         switch upper {
         case "GET", "HEAD":
             var isDir: ObjCBool = false
             guard fileManager.fileExists(atPath: targetURL.path, isDirectory: &isDir), !isDir.boolValue,
-                  let data = try? Data(contentsOf: targetURL) else {
-                return WebDAVHTTPResponse(statusCode: 404, statusText: "Not Found", headers: [:], body: Data())
+                  let attrs = try? fileManager.attributesOfItem(atPath: targetURL.path),
+                  let fileSize = (attrs[.size] as? NSNumber)?.int64Value else {
+                return .response(WebDAVHTTPResponse(statusCode: 404, statusText: "Not Found", headers: [:], body: Data()))
             }
-            return WebDAVHTTPResponse(
-                statusCode: 200,
-                statusText: "OK",
-                headers: ["Content-Type": "application/octet-stream"],
-                body: upper == "HEAD" ? Data() : data
-            )
+            return .file(url: targetURL, size: fileSize, sendBody: upper == "GET")
 
         case "PUT":
             do {
                 try fileManager.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try body.write(to: targetURL, options: .atomic)
-                return WebDAVHTTPResponse(statusCode: 201, statusText: "Created", headers: [:], body: Data())
+                return .response(WebDAVHTTPResponse(statusCode: 201, statusText: "Created", headers: [:], body: Data()))
             } catch {
-                return WebDAVHTTPResponse(statusCode: 500, statusText: "Internal Server Error", headers: [:], body: Data())
+                return .response(WebDAVHTTPResponse(statusCode: 500, statusText: "Internal Server Error", headers: [:], body: Data()))
             }
 
         case "MKCOL":
             do {
                 try fileManager.createDirectory(at: targetURL, withIntermediateDirectories: false)
-                return WebDAVHTTPResponse(statusCode: 201, statusText: "Created", headers: [:], body: Data())
+                return .response(WebDAVHTTPResponse(statusCode: 201, statusText: "Created", headers: [:], body: Data()))
             } catch {
-                return WebDAVHTTPResponse(statusCode: 405, statusText: "Method Not Allowed", headers: [:], body: Data())
+                return .response(WebDAVHTTPResponse(statusCode: 405, statusText: "Method Not Allowed", headers: [:], body: Data()))
             }
 
         case "DELETE":
             guard fileManager.fileExists(atPath: targetURL.path) else {
-                return WebDAVHTTPResponse(statusCode: 404, statusText: "Not Found", headers: [:], body: Data())
+                return .response(WebDAVHTTPResponse(statusCode: 404, statusText: "Not Found", headers: [:], body: Data()))
             }
             do {
                 try fileManager.removeItem(at: targetURL)
-                return WebDAVHTTPResponse(statusCode: 204, statusText: "No Content", headers: [:], body: Data())
+                return .response(WebDAVHTTPResponse(statusCode: 204, statusText: "No Content", headers: [:], body: Data()))
             } catch {
-                return WebDAVHTTPResponse(statusCode: 500, statusText: "Internal Server Error", headers: [:], body: Data())
+                return .response(WebDAVHTTPResponse(statusCode: 500, statusText: "Internal Server Error", headers: [:], body: Data()))
             }
 
         case "PROPFIND":
-            return handlePropfind(targetURL: targetURL, requestPath: path, depth: headers["depth"] ?? headers["Depth"] ?? "1")
+            return .response(handlePropfind(targetURL: targetURL, requestPath: path, depth: headers["depth"] ?? headers["Depth"] ?? "1"))
 
         default:
-            return WebDAVHTTPResponse(statusCode: 405, statusText: "Method Not Allowed", headers: [:], body: Data())
+            return .response(WebDAVHTTPResponse(statusCode: 405, statusText: "Method Not Allowed", headers: [:], body: Data()))
         }
     }
 
@@ -248,14 +253,31 @@ final class SharedFolderServer: ObservableObject {
     }
 
     func writeLaunchManifest(for game: GameEntry) throws {
-        let windowsRel = game.exeRelativePath.replacingOccurrences(of: "/", with: "\\")
         let windowsFolder = game.folderName.replacingOccurrences(of: "/", with: "\\")
-        let fullExe = "Z:\\Games\\\(windowsFolder)\\\(windowsRel)"
-        let workingDir = (fullExe as NSString).deletingLastPathComponent
+        let windowsRel = game.exeRelativePath.replacingOccurrences(of: "/", with: "\\")
+        // Game directory relative to the share's Games root, e.g. "NetoriPhone\NetoriPhone".
+        let exeDir = (windowsRel as NSString).deletingLastPathComponent
+        let relDir = exeDir.isEmpty ? windowsFolder : windowsFolder + "\\" + exeDir
+        let leaf = (relDir as NSString).lastPathComponent
+        let exeName = (windowsRel as NSString).lastPathComponent
+        let localExe = "C:\\Games\\\(leaf)\\\(exeName)"
+        let gameArgs = game.effectiveLaunchArguments()
+
+        // Games cannot run off Z: (WebClient caps files at 4 GB and every asset read is a
+        // round trip, and serving big files from the app's WebDAV server used to sit in RAM).
+        // So the shell launches cmd.exe, which stages import-game.ps1 from the share, mirrors
+        // the game into C:\Games with curl.exe (streamed, resumable), then starts it locally.
+        var cmdArgs = "/c copy /y Z:\\import-game.ps1 C:\\PocketWin\\import-game.ps1 >nul & "
+            + "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\PocketWin\\import-game.ps1 -Name \"\(relDir)\" & "
+            + "start /wait \"\" \"\(localExe)\""
+        if !gameArgs.isEmpty {
+            cmdArgs += " " + gameArgs
+        }
+
         let manifest = GuestLaunchManifest(
-            exePath: fullExe,
-            workingDir: workingDir,
-            args: game.effectiveLaunchArguments(),
+            exePath: "C:\\Windows\\System32\\cmd.exe",
+            workingDir: "C:\\PocketWin",
+            args: cmdArgs,
             sharedDrive: "Z:",
             webdavUrl: "http://10.0.2.2:\(port)/",
             autoShutdown: game.autoShutdown,
@@ -269,32 +291,74 @@ final class SharedFolderServer: ObservableObject {
 
     private func handleConnection(_ connection: NWConnection) {
         connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self] data, _, _, _ in
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, _, _ in
             guard let self, let data, !data.isEmpty else {
                 connection.cancel()
                 return
             }
-            let response = self.processRawHTTP(data)
-            connection.send(content: response.serialize(), completion: .contentProcessed { _ in
-                connection.cancel()
-            })
+            switch self.processRawHTTP(data) {
+            case .response(let response):
+                connection.send(content: response.serialize(), completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
+            case .file(let url, let size, let sendBody):
+                let head = "HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: application/octet-stream\r\n"
+                    + "Content-Length: \(size)\r\n"
+                    + "Connection: close\r\n\r\n"
+                connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in
+                    guard error == nil, sendBody, size > 0 else {
+                        connection.cancel()
+                        return
+                    }
+                    guard let handle = try? FileHandle(forReadingFrom: url) else {
+                        connection.cancel()
+                        return
+                    }
+                    self?.sendFileChunks(connection: connection, handle: handle, remaining: size)
+                })
+            }
         }
     }
 
-    private func processRawHTTP(_ data: Data) -> WebDAVHTTPResponse {
+    /// Stream a file in fixed chunks so memory stays flat regardless of file size.
+    private func sendFileChunks(connection: NWConnection, handle: FileHandle, remaining: Int64) {
+        let wanted = Int(min(Int64(512 * 1024), remaining))
+        guard wanted > 0, let chunk = try? handle.read(upToCount: wanted), !chunk.isEmpty else {
+            try? handle.close()
+            connection.cancel()
+            return
+        }
+        connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+            guard error == nil else {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            let left = remaining - Int64(chunk.count)
+            if left <= 0 {
+                try? handle.close()
+                connection.cancel()
+            } else {
+                self?.sendFileChunks(connection: connection, handle: handle, remaining: left)
+            }
+        })
+    }
+
+    private func processRawHTTP(_ data: Data) -> WebDAVReply {
         let separator = Data("\r\n\r\n".utf8)
         guard let range = data.range(of: separator) else {
-            return WebDAVHTTPResponse(statusCode: 400, statusText: "Bad Request", headers: [:], body: Data())
+            return .response(WebDAVHTTPResponse(statusCode: 400, statusText: "Bad Request", headers: [:], body: Data()))
         }
         let headerString = String(decoding: data[..<range.lowerBound], as: UTF8.self)
         let body = data[range.upperBound...]
         let lines = headerString.components(separatedBy: "\r\n")
         guard let requestLine = lines.first else {
-            return WebDAVHTTPResponse(statusCode: 400, statusText: "Bad Request", headers: [:], body: Data())
+            return .response(WebDAVHTTPResponse(statusCode: 400, statusText: "Bad Request", headers: [:], body: Data()))
         }
         let parts = requestLine.split(separator: " ", maxSplits: 2).map(String.init)
         guard parts.count >= 2 else {
-            return WebDAVHTTPResponse(statusCode: 400, statusText: "Bad Request", headers: [:], body: Data())
+            return .response(WebDAVHTTPResponse(statusCode: 400, statusText: "Bad Request", headers: [:], body: Data()))
         }
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {

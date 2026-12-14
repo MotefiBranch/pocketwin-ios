@@ -29,6 +29,13 @@ param(
 
 $ErrorActionPreference = "Continue"
 
+# curl.exe ships with Windows 10 1803+ but a stripped image may have dropped it;
+# WebClient.DownloadFile streams to disk too, just slower.
+$script:HasCurl = [bool](Get-Command curl.exe -ErrorAction SilentlyContinue)
+if (-not $script:HasCurl) {
+    Write-Host "[import] curl.exe not found; using System.Net.WebClient"
+}
+
 function ConvertTo-UrlPath {
     param([string]$Path)
     # Escape each segment separately so separators survive but spaces and brackets are encoded.
@@ -71,10 +78,23 @@ foreach ($f in $files) {
         continue
     }
 
-    & curl.exe -s -f --retry 3 --retry-delay 2 -o "$out" "$url" 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    $ok = $false
+    if ($script:HasCurl) {
+        & curl.exe -s -f --retry 3 --retry-delay 2 -o "$out" "$url" 2>$null
+        $ok = ($LASTEXITCODE -eq 0)
+    } else {
+        try {
+            $wc = New-Object System.Net.WebClient
+            $wc.DownloadFile($url, $out)
+            $wc.Dispose()
+            $ok = $true
+        } catch {
+            $ok = $false
+        }
+    }
+    if (-not $ok) {
         $failed += $rel
-        Write-Warning "[import] FAILED ($LASTEXITCODE): $rel"
+        Write-Warning "[import] FAILED: $rel"
         continue
     }
 
