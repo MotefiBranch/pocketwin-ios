@@ -51,10 +51,16 @@ enum QEMUCommandLineBuilder {
         let cores = config.jitActive
             ? min(4, max(2, ProcessInfo.processInfo.activeProcessorCount - 2))
             : 1
+        // UTM's iOS build rule for a non-entitled (debugger-enabled) JIT:
+        // split-wx=on uses the fork's mach_vm_remap mirror; plain MAP_JIT faults
+        // with EINVAL. tb-size mirrors UTM's memory/4 default.
+        let tbSizeMiB = max(64, config.memoryMB / 4)
         return [
             "-display", "none",
             "-machine", "q35",
-            "-accel", config.jitActive ? "tcg,thread=multi" : "tcg,thread=single",
+            "-accel", config.jitActive
+                ? "tcg,thread=multi,tb-size=\(tbSizeMiB),split-wx=on"
+                : "tcg,thread=single,tb-size=\(tbSizeMiB),split-wx=on",
             "-cpu", "max",
             "-m", "\(config.memoryMB)M",
             "-smp", "\(cores),sockets=1,cores=\(cores)",

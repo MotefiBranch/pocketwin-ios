@@ -37,6 +37,11 @@ static void pw_restore_stderr(int saved) {
 }
 
 typedef int (*pw_qemu_init_fn)(int, const char * _Nonnull [], const char * _Nonnull []);
+
+// QEMU's exit() path leaves globals dirty (qemu_cleanup never runs), and a second
+// qemu_init in the same process aborts in qemu_add_drive_opts(). One VM per
+// app launch; after that the user must relaunch PocketWin.
+static BOOL pw_qemu_started_once = NO;
 typedef void (*pw_qemu_main_loop_fn)(void);
 typedef void (*pw_qemu_cleanup_fn)(void);
 
@@ -111,6 +116,12 @@ static void *pw_qemu_thread_entry(void *ctx) {
         return;
     }
 
+    if (pw_qemu_started_once) {
+        NSError *err = [NSError errorWithDomain:@"com.pocketwin.qemu" code:6 userInfo:@{NSLocalizedDescriptionKey: @"QEMU already ran in this app session. Close and reopen PocketWin to start the VM again."}];
+        completion(err);
+        return;
+    }
+
     NSURL *frameworksURL = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Frameworks" isDirectory:YES];
     NSURL *qemuBin = [frameworksURL URLByAppendingPathComponent:@"qemu-x86_64-softmmu.framework/qemu-x86_64-softmmu" isDirectory:NO];
 
@@ -160,6 +171,7 @@ static void *pw_qemu_thread_entry(void *ctx) {
     pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
 
     self.isRunning = YES;
+    pw_qemu_started_once = YES;
     int pErr = pthread_create(&_qemuThread, &attr, pw_qemu_thread_entry, (__bridge_retained void *)self);
     pthread_attr_destroy(&attr);
 
