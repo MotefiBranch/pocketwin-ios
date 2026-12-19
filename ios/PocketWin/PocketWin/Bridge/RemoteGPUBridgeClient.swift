@@ -263,7 +263,7 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
         onLogAppend?(line)
     }
 
-    static func scancodeToVK(_ scancode: UInt16) -> Int {
+    nonisolated static func scancodeToVK(_ scancode: UInt16) -> Int {
         switch scancode {
         case 0x01: return 0x1B // ESC
         case 0x11: return 0x57 // W
