@@ -20,7 +20,6 @@ SKIP_FRAMEWORKS = {
     # deleting the frameworks it depends on.
     "JailbreakInterposer.framework",
     "Hypervisor.framework",
-    "dxmt-native.framework",
     "vulkan_kosmickrisp.framework",
 }
 # Frameworks directly referenced at link time by CocoaSpiceNoUsb / GStreamer plugins;

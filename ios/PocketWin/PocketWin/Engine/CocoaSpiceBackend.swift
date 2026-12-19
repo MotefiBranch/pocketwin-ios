@@ -220,10 +220,21 @@ final class CocoaSpiceQEMUBackend: NSObject, VMBackend, ObservableObject {
             "-device", "hda-duplex,audiodev=snd0"
         ])
 
-        let env: [String: String] = [
+        var env: [String: String] = [
             "HOME": FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path,
-            "ANGLE_DEFAULT_PLATFORM": "metal"
+            "ANGLE_DEFAULT_PLATFORM": "metal",
+            "XDG_RUNTIME_DIR": tmpDir.path
         ]
+        let dxmtURL = Bundle.main.bundleURL
+            .appendingPathComponent("Frameworks", isDirectory: true)
+            .appendingPathComponent("dxmt-native.framework/dxmt-native")
+        if FileManager.default.fileExists(atPath: dxmtURL.path) {
+            env["NPT_D3D11_LIBRARY_PATH"] = dxmtURL.path
+            env["NPT_D3D12_LIBRARY_PATH"] = dxmtURL.path
+            env["NPT_DXGI_LIBRARY_PATH"] = dxmtURL.path
+            env["NPT_BACKEND"] = "dxmt"
+            appendLog("[QEMU] DXMT backend enabled (Neptune/Triton DX11 -> Metal).")
+        }
 
         appendLog("[QEMU] Launching x86_64 guest (\(config.memoryMB) MB, JIT=\(config.jitActive))")
 
