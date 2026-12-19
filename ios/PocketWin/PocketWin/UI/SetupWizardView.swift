@@ -8,6 +8,9 @@ struct SetupWizardView: View {
 
     @State private var pickingImage = false
     @State private var errorMessage: String?
+    @State private var gpuBridgeEnabled = GPUBridgeSettings.isEnabled
+    @State private var gpuBridgeHost = GPUBridgeSettings.host
+    @State private var gpuBridgePort = String(GPUBridgeSettings.port)
 
     var body: some View {
         NavigationStack {
@@ -46,6 +49,29 @@ struct SetupWizardView: View {
                         .buttonStyle(.bordered)
                     }
                     Text("Build pocketwin-base.qcow2 using windows-os-builder on PC, then import it here or place it in Files > On My iPhone > PocketWin > System.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("3. Wi-Fi GPU Bridge (PC Offload)") {
+                    Toggle("Use PC GPU over Wi-Fi (PWG1)", isOn: $gpuBridgeEnabled)
+                        .onChange(of: gpuBridgeEnabled) { val in
+                            GPUBridgeSettings.isEnabled = val
+                        }
+                    TextField("PC LAN / Tailscale IP", text: $gpuBridgeHost)
+                        .keyboardType(.decimalPad)
+                        .autocorrectionDisabled()
+                        .onChange(of: gpuBridgeHost) { val in
+                            GPUBridgeSettings.host = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                    TextField("Port (default 9777)", text: $gpuBridgePort)
+                        .keyboardType(.numberPad)
+                        .onChange(of: gpuBridgePort) { val in
+                            if let p = UInt16(val.trimmingCharacters(in: .whitespacesAndNewlines)), p > 0 {
+                                GPUBridgeSettings.port = p
+                            }
+                        }
+                    Text("Run `python wifi-gpu-bridge/gpu_bridge_server.py --game <path>` on your Windows PC to keep game VRAM/textures on the PC GPU.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

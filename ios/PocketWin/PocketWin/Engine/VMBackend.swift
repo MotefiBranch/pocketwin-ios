@@ -127,6 +127,9 @@ final class PreviewVMBackend: VMBackend {
 enum VMBackendFactory {
     @MainActor
     static func makeDefault() -> VMBackend {
+        if GPUBridgeSettings.isEnabled {
+            return RemoteGPUBridgeBackend()
+        }
         #if POCKETWIN_EMBEDDED_QEMU
         return CocoaSpiceQEMUBackend()
         #else
