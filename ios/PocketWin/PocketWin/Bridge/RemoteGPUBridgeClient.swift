@@ -98,7 +98,7 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
     var displayView: AnyView {
         AnyView(
             GeometryReader { geo in
-                if let img = currentFrame {
+                if let img = self.currentFrame {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFit()
@@ -110,9 +110,9 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
                             VStack(spacing: 8) {
                                 ProgressView()
                                     .tint(.indigo)
-                                Text(hostGPUName.isEmpty
+                                Text(self.hostGPUName.isEmpty
                                      ? "Connecting to Wi-Fi GPU Bridge..."
-                                     : "Waiting for frame from \(hostGPUName)...")
+                                     : "Waiting for frame from \(self.hostGPUName)...")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
