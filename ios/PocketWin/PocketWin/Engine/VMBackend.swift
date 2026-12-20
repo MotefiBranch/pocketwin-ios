@@ -38,7 +38,8 @@ enum VMPreflight {
         case blockedBaseImage
     }
 
-    static func evaluate(jitActive: Bool, hasBaseImage: Bool) -> Decision {
+    static func evaluate(jitActive: Bool, hasBaseImage: Bool, remoteGPUBridge: Bool = false) -> Decision {
+        if remoteGPUBridge { return .ready }
         if !hasBaseImage { return .blockedBaseImage }
         if !jitActive { return .blockedJIT }
         return .ready

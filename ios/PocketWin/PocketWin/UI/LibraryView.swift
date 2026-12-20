@@ -14,6 +14,7 @@ struct LibraryView: View {
     @State private var selectedGameForDetail: GameEntry?
     @State private var activeSessionGame: GameEntry?
     @State private var importErrorMessage: String?
+    @State private var useGPUBridge: Bool = GPUBridgeSettings.isEnabled
 
     private var filteredGames: [GameEntry] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -86,7 +87,9 @@ struct LibraryView: View {
             .sheet(isPresented: $showingSharedFolder) {
                 SharedFolderSheet(sharedURL: library.sharedDirectory, port: sharedServer.port, isRunning: sharedServer.isRunning)
             }
-            .sheet(isPresented: $showingSetupWizard) {
+            .sheet(isPresented: $showingSetupWizard, onDismiss: {
+                useGPUBridge = GPUBridgeSettings.isEnabled
+            }) {
                 SetupWizardView()
             }
             .sheet(item: $selectedGameForDetail) { game in
@@ -117,6 +120,9 @@ struct LibraryView: View {
     }
 
     private var statusDetail: String {
+        if useGPUBridge {
+            return "PC GPU Offload • \(GPUBridgeSettings.host):\(GPUBridgeSettings.port) (no base image or JIT needed)"
+        }
         switch imageFetcher.state {
         case .downloading:
             return "Downloading base image…"
@@ -138,39 +144,57 @@ struct LibraryView: View {
     }
 
     private var statusBanner: some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(jitColor)
-                .frame(width: 10, height: 10)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(jitTitle)
-                    .font(.subheadline.weight(.semibold))
-                Text(statusDetail)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-
-                if case let .downloading(received, expected) = imageFetcher.state {
-                    ProgressView(value: expected > 0 ? Double(received) / Double(expected) : nil)
-                        .tint(.indigo)
-                    Text(expected > 0
-                         ? "\(byteString(received)) of \(byteString(expected))"
-                         : byteString(received))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                }
+        VStack(spacing: 12) {
+            Picker("Emulation Mode", selection: $useGPUBridge) {
+                Text("On-Phone QEMU").tag(false)
+                Text("Wi-Fi GPU Bridge").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: useGPUBridge) { newValue in
+                GPUBridgeSettings.isEnabled = newValue
             }
 
-            Spacer()
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(useGPUBridge ? Color.cyan : jitColor)
+                    .frame(width: 10, height: 10)
 
-            if jitManager.state != .active {
-                Button("Enable JIT") {
-                    jitManager.requestStikDebugJIT()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(useGPUBridge ? "Wi-Fi GPU Bridge Mode" : jitTitle)
+                        .font(.subheadline.weight(.semibold))
+                    Text(statusDetail)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+
+                    if !useGPUBridge, case let .downloading(received, expected) = imageFetcher.state {
+                        ProgressView(value: expected > 0 ? Double(received) / Double(expected) : nil)
+                            .tint(.indigo)
+                        Text(expected > 0
+                             ? "\(byteString(received)) of \(byteString(expected))"
+                             : byteString(received))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .tint(.indigo)
+
+                Spacer()
+
+                if useGPUBridge {
+                    Button("Connect PC") {
+                        launchPCBridgeSession()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .tint(.cyan)
+                } else if jitManager.state != .active {
+                    Button("Enable JIT") {
+                        jitManager.requestStikDebugJIT()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .tint(.indigo)
+                }
             }
         }
         .padding(14)
@@ -297,7 +321,22 @@ struct LibraryView: View {
         }
     }
 
+    private func launchPCBridgeSession() {
+        let remoteEntry = GameEntry(
+            title: "PC GPU Bridge",
+            folderName: "Remote",
+            exeRelativePath: "Host Default",
+            engineType: .unity
+        )
+        activeSessionGame = remoteEntry
+    }
+
     private func launchGame(_ game: GameEntry) {
+        if useGPUBridge {
+            GPUBridgeSettings.isEnabled = true
+            activeSessionGame = game
+            return
+        }
         guard jitManager.state == .active else {
             // StikDebug relaunches the app after enabling JIT, so remember what to resume.
             PendingLaunch.set(game.id)

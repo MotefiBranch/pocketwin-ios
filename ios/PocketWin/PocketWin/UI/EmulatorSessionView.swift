@@ -171,6 +171,14 @@ struct EmulatorSessionView: View {
     }
 
     private var statusDescription: String {
+        if GPUBridgeSettings.isEnabled {
+            switch vmState {
+            case .stopped: return "Disconnected from Wi-Fi GPU Bridge"
+            case .booting: return "Connecting to \(GPUBridgeSettings.host):\(GPUBridgeSettings.port)..."
+            case .running: return "Streaming via Wi-Fi GPU Bridge (\(GPUBridgeSettings.host):\(GPUBridgeSettings.port))"
+            case .error(let msg): return "Error: \(msg)"
+            }
+        }
         switch vmState {
         case .stopped: return "Stopped"
         case .booting: return "Booting stripped Windows image..."
@@ -187,13 +195,15 @@ struct EmulatorSessionView: View {
             logs.append(line)
         }
 
+        let usingBridge = GPUBridgeSettings.isEnabled
         switch VMPreflight.evaluate(
             jitActive: jitManager.state == .active,
-            hasBaseImage: library.hasBaseImage
+            hasBaseImage: library.hasBaseImage,
+            remoteGPUBridge: usingBridge
         ) {
         case .blockedBaseImage:
             appendLog("[Preflight] Base image missing at \(library.baseImageURL.path)")
-            vmState = .error("Base image missing. Import pocketwin-base.qcow2 in Setup.")
+            vmState = .error("Base image missing. Import pocketwin-base.qcow2 in Setup or switch to Wi-Fi GPU Bridge.")
             return
         case .blockedJIT:
             appendLog("[Preflight] \(EntitlementProbe.summary())")

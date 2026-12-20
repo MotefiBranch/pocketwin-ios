@@ -22,4 +22,15 @@ final class RemoteGPUBridgeTests: XCTestCase {
         XCTAssertEqual(RemoteGPUBridgeBackend.scancodeToVK(0x39), 0x20) // SPACE
         XCTAssertEqual(RemoteGPUBridgeBackend.scancodeToVK(0x01), 0x1B) // ESC
     }
+
+    func testPreflightBypassesLocalRequirementsForWiFiBridge() {
+        XCTAssertEqual(
+            VMPreflight.evaluate(jitActive: false, hasBaseImage: false, remoteGPUBridge: true),
+            .ready
+        )
+        XCTAssertEqual(
+            VMPreflight.evaluate(jitActive: false, hasBaseImage: false, remoteGPUBridge: false),
+            .blockedBaseImage
+        )
+    }
 }

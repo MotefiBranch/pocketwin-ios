@@ -148,6 +148,9 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
                         self.sendPacket(type: .hello, payload: data)
                     }
                     self.startReceiveLoop()
+                case .waiting(let err):
+                    self.appendLog("[GPUBridge] Waiting: \(err.localizedDescription)")
+                    self.state = .error("Cannot reach \(host):\(port) — \(err.localizedDescription)")
                 case .failed(let err):
                     self.state = .error("GPU Bridge failed: \(err.localizedDescription)")
                 case .cancelled:
@@ -241,7 +244,12 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
                 hostGPUName = info.gpuName
                 appendLog("[GPUBridge] Connected to \(info.gpuName) (\(info.captureBackend ?? "host"))")
                 state = .running
+                // Tell host to launch its configured game (e.g. Post Nut Calamity.exe) if not already running.
+                sendPacket(type: .launchGame, payload: Data("{}".utf8))
             }
+        case .status:
+            let msg = String(data: payload, encoding: .utf8) ?? ""
+            appendLog("[GPUBridge] Host status: \(msg)")
         case .frame:
             guard payload.count > 8 else { return }
             let gpuMsBits = payload[4..<8].withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
