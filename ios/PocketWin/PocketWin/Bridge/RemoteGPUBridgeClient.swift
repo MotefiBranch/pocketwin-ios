@@ -41,6 +41,21 @@ enum PWG1Packet {
         guard length >= 0 && length <= 32 * 1024 * 1024 else { return nil }
         return (msgType, length)
     }
+
+    static func decodeFrameMeta(_ payload: Data) -> (timestamp: UInt32, gpuMs: Float, jpeg: Data)? {
+        guard payload.count > 8 else { return nil }
+        let base = payload.startIndex
+        let timestamp = (UInt32(payload[base]) << 24)
+            | (UInt32(payload[base + 1]) << 16)
+            | (UInt32(payload[base + 2]) << 8)
+            | UInt32(payload[base + 3])
+        let gpuMsBits = (UInt32(payload[base + 4]) << 24)
+            | (UInt32(payload[base + 5]) << 16)
+            | (UInt32(payload[base + 6]) << 8)
+            | UInt32(payload[base + 7])
+        let jpeg = Data(payload[(base + 8)..<payload.endIndex])
+        return (timestamp, Float(bitPattern: gpuMsBits), jpeg)
+    }
 }
 
 enum GPUBridgeSettings {
@@ -81,9 +96,9 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
         didSet { onStateChange?(state) }
     }
     @Published private(set) var statusLog: [String] = []
-    @Published private var currentFrame: UIImage?
+    @Published fileprivate var currentFrame: UIImage?
     @Published private(set) var lastGPUMs: Float = 0
-    @Published private(set) var hostGPUName: String = ""
+    @Published fileprivate(set) var hostGPUName: String = ""
 
     var onStateChange: ((VMRunState) -> Void)?
     var onLogAppend: ((String) -> Void)?
@@ -96,30 +111,7 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
     private var cursorY: Double = 0.5
 
     var displayView: AnyView {
-        AnyView(
-            GeometryReader { geo in
-                if let img = self.currentFrame {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .background(Color.black)
-                } else {
-                    Color.black
-                        .overlay {
-                            VStack(spacing: 8) {
-                                ProgressView()
-                                    .tint(.indigo)
-                                Text(self.hostGPUName.isEmpty
-                                     ? "Connecting to Wi-Fi GPU Bridge..."
-                                     : "Waiting for frame from \(self.hostGPUName)...")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                }
-            }
-        )
+        AnyView(RemoteGPUBridgeDisplayView(backend: self))
     }
 
     func start(config: VMConfiguration) async throws {
@@ -251,11 +243,9 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
             let msg = String(data: payload, encoding: .utf8) ?? ""
             appendLog("[GPUBridge] Host status: \(msg)")
         case .frame:
-            guard payload.count > 8 else { return }
-            let gpuMsBits = payload[4..<8].withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
-            lastGPUMs = Float(bitPattern: gpuMsBits)
-            let jpg = payload.subdata(in: 8..<payload.count)
-            if let img = UIImage(data: jpg) {
+            guard let frame = PWG1Packet.decodeFrameMeta(payload) else { return }
+            lastGPUMs = frame.gpuMs
+            if let img = UIImage(data: frame.jpeg) {
                 currentFrame = img
             }
         case .error:
@@ -281,6 +271,35 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
         case 0x1C: return 0x0D // ENTER
         case 0x39: return 0x20 // SPACE
         default: return 0
+        }
+    }
+}
+
+private struct RemoteGPUBridgeDisplayView: View {
+    @ObservedObject var backend: RemoteGPUBridgeBackend
+
+    var body: some View {
+        GeometryReader { geo in
+            if let img = backend.currentFrame {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .background(Color.black)
+            } else {
+                Color.black
+                    .overlay {
+                        VStack(spacing: 8) {
+                            ProgressView()
+                                .tint(.indigo)
+                            Text(backend.hostGPUName.isEmpty
+                                 ? "Connecting to Wi-Fi GPU Bridge..."
+                                 : "Waiting for frame from \(backend.hostGPUName)...")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+            }
         }
     }
 }

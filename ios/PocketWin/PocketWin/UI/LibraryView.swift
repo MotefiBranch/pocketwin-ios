@@ -322,6 +322,7 @@ struct LibraryView: View {
     }
 
     private func launchPCBridgeSession() {
+        GPUBridgeSettings.isEnabled = true
         let remoteEntry = GameEntry(
             title: "PC GPU Bridge",
             folderName: "Remote",
