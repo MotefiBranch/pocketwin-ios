@@ -50,4 +50,43 @@ final class RemoteGPUBridgeTests: XCTestCase {
         XCTAssertEqual(decoded?.gpuMs, gpuMs)
         XCTAssertEqual(decoded?.jpeg, jpeg)
     }
+
+    func testPopPacketMultiPacketAndFragmentedStream() {
+        let p1 = PWG1Packet.encode(type: .hello, payload: Data("{\"gpuName\":\"RTX 2060\"}".utf8))
+        let p2 = PWG1Packet.encode(type: .status, payload: Data("{\"ok\":true}".utf8))
+        var framePayload = Data()
+        framePayload.append(contentsOf: withUnsafeBytes(of: UInt32(99).bigEndian) { Array($0) })
+        framePayload.append(contentsOf: withUnsafeBytes(of: Float(4.5).bitPattern.bigEndian) { Array($0) })
+        framePayload.append(contentsOf: [0xFF, 0xD8, 0xFF, 0xD9])
+        let p3 = PWG1Packet.encode(type: .frame, payload: framePayload)
+
+        let combined = p1 + p2 + p3
+        var buf = Data()
+        var decodedTypes: [PWG1MessageType] = []
+
+        // Feed 3 bytes at a time to exercise partial reads and repeated startIndex shifts.
+        var offset = 0
+        while offset < combined.count {
+            let end = min(offset + 3, combined.count)
+            buf.append(combined[offset..<end])
+            offset = end
+            var keepDraining = true
+            while keepDraining {
+                switch PWG1Packet.popPacket(from: &buf) {
+                case .packet(let t, let payload):
+                    decodedTypes.append(t)
+                    if t == .frame {
+                        XCTAssertNotNil(PWG1Packet.decodeFrameMeta(payload))
+                    }
+                case .needMoreData:
+                    keepDraining = false
+                case .invalidHeader:
+                    XCTFail("Unexpected invalid header")
+                    keepDraining = false
+                }
+            }
+        }
+        XCTAssertEqual(decodedTypes, [.hello, .status, .frame])
+        XCTAssertTrue(buf.isEmpty)
+    }
 }

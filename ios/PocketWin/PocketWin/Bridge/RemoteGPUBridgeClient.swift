@@ -56,6 +56,34 @@ enum PWG1Packet {
         let jpeg = Data(payload[(base + 8)..<payload.endIndex])
         return (timestamp, Float(bitPattern: gpuMsBits), jpeg)
     }
+
+    enum PopResult {
+        case packet(PWG1MessageType, Data)
+        case needMoreData
+        case invalidHeader
+    }
+
+    static func popPacket(from buffer: inout Data) -> PopResult {
+        guard buffer.count >= headerSize else { return .needMoreData }
+        let start = buffer.startIndex
+        let headerData = buffer[start..<(start + headerSize)]
+        guard let (msgType, length) = decodeHeader(headerData) else {
+            buffer.removeAll()
+            return .invalidHeader
+        }
+        let total = headerSize + length
+        guard buffer.count >= total else { return .needMoreData }
+        let payloadStart = start + headerSize
+        let payloadEnd = start + total
+        let payload = Data(buffer[payloadStart..<payloadEnd])
+        // Always rebuild remaining slice so startIndex resets to 0 and old frames are freed.
+        if payloadEnd == buffer.endIndex {
+            buffer = Data()
+        } else {
+            buffer = Data(buffer[payloadEnd..<buffer.endIndex])
+        }
+        return .packet(msgType, payload)
+    }
 }
 
 enum GPUBridgeSettings {
@@ -214,18 +242,16 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
     }
 
     private func drainBuffer() {
-        while receiveBuffer.count >= PWG1Packet.headerSize {
-            let headerData = receiveBuffer.prefix(PWG1Packet.headerSize)
-            guard let (msgType, length) = PWG1Packet.decodeHeader(headerData) else {
+        while true {
+            switch PWG1Packet.popPacket(from: &receiveBuffer) {
+            case .packet(let msgType, let payload):
+                handleMessage(type: msgType, payload: payload)
+            case .needMoreData:
+                return
+            case .invalidHeader:
                 appendLog("[GPUBridge] Protocol error: invalid PWG1 header.")
-                receiveBuffer.removeAll()
                 return
             }
-            let total = PWG1Packet.headerSize + length
-            guard receiveBuffer.count >= total else { return }
-            let payload = receiveBuffer.subdata(in: PWG1Packet.headerSize..<total)
-            receiveBuffer.removeFirst(total)
-            handleMessage(type: msgType, payload: payload)
         }
     }
 
