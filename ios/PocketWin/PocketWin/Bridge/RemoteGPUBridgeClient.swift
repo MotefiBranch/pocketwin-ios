@@ -127,6 +127,8 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
     @Published fileprivate var currentFrame: UIImage?
     @Published private(set) var lastGPUMs: Float = 0
     @Published fileprivate(set) var hostGPUName: String = ""
+    @Published fileprivate var cursorX: Double = 0.5
+    @Published fileprivate var cursorY: Double = 0.5
 
     var onStateChange: ((VMRunState) -> Void)?
     var onLogAppend: ((String) -> Void)?
@@ -135,8 +137,6 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
     private let queue = DispatchQueue(label: "com.pocketwin.gpubridge")
     private var receiveBuffer = Data()
     private var isStopping = false
-    private var cursorX: Double = 0.5
-    private var cursorY: Double = 0.5
 
     var displayView: AnyView {
         AnyView(RemoteGPUBridgeDisplayView(backend: self))
@@ -206,6 +206,14 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
     func sendMouseMove(dx: Int, dy: Int) {
         cursorX = max(0.0, min(1.0, cursorX + Double(dx) / 1280.0))
         cursorY = max(0.0, min(1.0, cursorY + Double(dy) / 720.0))
+        if let data = try? JSONSerialization.data(withJSONObject: ["x": cursorX, "y": cursorY, "button": 0]) {
+            sendPacket(type: .inputMouse, payload: data)
+        }
+    }
+
+    func sendMouseAbsolute(normX: Double, normY: Double) {
+        cursorX = max(0.0, min(1.0, normX))
+        cursorY = max(0.0, min(1.0, normY))
         if let data = try? JSONSerialization.data(withJSONObject: ["x": cursorX, "y": cursorY, "button": 0]) {
             sendPacket(type: .inputMouse, payload: data)
         }

@@ -14,14 +14,69 @@ struct EmulatorSessionView: View {
     @State private var logs: [String] = []
     @State private var showControlsOverlay = true
     @State private var showLogDrawer = false
-    @State private var directTouchMode = false
+    @State private var directTouchMode = GPUBridgeSettings.isEnabled
+    @State private var lastDragLocation: CGPoint?
+    @State private var tapFlashPoint: CGPoint?
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            backend.displayView
-                .ignoresSafeArea()
+            GeometryReader { geo in
+                ZStack {
+                    backend.displayView
+                        .frame(width: geo.size.width, height: geo.size.height)
+
+                    // Transparent touch surface covering the whole video frame (behind HUD buttons).
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { value in
+                                    if directTouchMode {
+                                        let pt = normalizedPoint(for: value.location, in: geo.size)
+                                        backend.sendMouseAbsolute(normX: pt.x, normY: pt.y)
+                                    } else {
+                                        let prev = lastDragLocation ?? value.startLocation
+                                        let dx = Int((value.location.x - prev.x) * 2.0)
+                                        let dy = Int((value.location.y - prev.y) * 2.0)
+                                        lastDragLocation = value.location
+                                        if dx != 0 || dy != 0 {
+                                            backend.sendMouseMove(dx: dx, dy: dy)
+                                        }
+                                    }
+                                }
+                                .onEnded { value in
+                                    let dist = hypot(
+                                        value.location.x - value.startLocation.x,
+                                        value.location.y - value.startLocation.y
+                                    )
+                                    lastDragLocation = nil
+                                    if directTouchMode && dist < 24 {
+                                        let pt = normalizedPoint(for: value.location, in: geo.size)
+                                        backend.sendMouseAbsolute(normX: pt.x, normY: pt.y)
+                                        tapFlashPoint = value.location
+                                        Task { @MainActor in
+                                            backend.sendMouseButton(button: 0, down: true)
+                                            try? await Task.sleep(nanoseconds: 65_000_000)
+                                            backend.sendMouseButton(button: 0, down: false)
+                                            try? await Task.sleep(nanoseconds: 160_000_000)
+                                            tapFlashPoint = nil
+                                        }
+                                    }
+                                }
+                        )
+
+                    if let flash = tapFlashPoint {
+                        Circle()
+                            .stroke(Color.cyan.opacity(0.9), lineWidth: 2)
+                            .frame(width: 28, height: 28)
+                            .position(flash)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+            .ignoresSafeArea()
 
             // Guest Status / Log Surface
             VStack(spacing: 12) {
@@ -51,14 +106,7 @@ struct EmulatorSessionView: View {
                     .padding(.horizontal)
                 }
             }
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        if !directTouchMode {
-                            backend.sendMouseMove(dx: Int(value.translation.width), dy: Int(value.translation.height))
-                        }
-                    }
-            )
+            .allowsHitTesting(showLogDrawer)
 
             // Floating HUD + Virtual Gamepad
             VStack {
@@ -138,8 +186,7 @@ struct EmulatorSessionView: View {
                 HStack(spacing: 10) {
                     actionButton("ENTER", scancode: 0x1C)
                     Button("LMB") {
-                        backend.sendMouseButton(button: 0, down: true)
-                        backend.sendMouseButton(button: 0, down: false)
+                        tapMouseButton(0)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.indigo.opacity(0.8))
@@ -149,10 +196,43 @@ struct EmulatorSessionView: View {
         .padding(.bottom, 8)
     }
 
+    private func normalizedPoint(for location: CGPoint, in container: CGSize) -> CGPoint {
+        let aspect = CGFloat(game.resolution.width) / max(1.0, CGFloat(game.resolution.height))
+        let containerAspect = container.width / max(1.0, container.height)
+        let fitted: CGRect
+        if containerAspect > aspect {
+            let h = container.height
+            let w = h * aspect
+            fitted = CGRect(x: (container.width - w) * 0.5, y: 0, width: w, height: h)
+        } else {
+            let w = container.width
+            let h = w / aspect
+            fitted = CGRect(x: 0, y: (container.height - h) * 0.5, width: w, height: h)
+        }
+        let nx = max(0.0, min(1.0, (location.x - fitted.minX) / max(1.0, fitted.width)))
+        let ny = max(0.0, min(1.0, (location.y - fitted.minY) / max(1.0, fitted.height)))
+        return CGPoint(x: nx, y: ny)
+    }
+
+    private func tapKey(_ scancode: UInt16) {
+        Task { @MainActor in
+            backend.sendKeyPress(scancode: scancode, down: true)
+            try? await Task.sleep(nanoseconds: 65_000_000)
+            backend.sendKeyPress(scancode: scancode, down: false)
+        }
+    }
+
+    private func tapMouseButton(_ button: Int) {
+        Task { @MainActor in
+            backend.sendMouseButton(button: button, down: true)
+            try? await Task.sleep(nanoseconds: 65_000_000)
+            backend.sendMouseButton(button: button, down: false)
+        }
+    }
+
     private func padButton(_ systemImage: String, scancode: UInt16) -> some View {
         Button {
-            backend.sendKeyPress(scancode: scancode, down: true)
-            backend.sendKeyPress(scancode: scancode, down: false)
+            tapKey(scancode)
         } label: {
             Image(systemName: systemImage)
                 .frame(width: 40, height: 40)
@@ -163,8 +243,7 @@ struct EmulatorSessionView: View {
 
     private func actionButton(_ label: String, scancode: UInt16) -> some View {
         Button(label) {
-            backend.sendKeyPress(scancode: scancode, down: true)
-            backend.sendKeyPress(scancode: scancode, down: false)
+            tapKey(scancode)
         }
         .buttonStyle(.bordered)
         .tint(.white)

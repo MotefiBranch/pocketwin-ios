@@ -29,6 +29,11 @@ protocol VMBackend: AnyObject {
     func sendKeyPress(scancode: UInt16, down: Bool)
     func sendMouseMove(dx: Int, dy: Int)
     func sendMouseButton(button: Int, down: Bool)
+    func sendMouseAbsolute(normX: Double, normY: Double)
+}
+
+extension VMBackend {
+    func sendMouseAbsolute(normX: Double, normY: Double) {}
 }
 
 enum VMPreflight {
