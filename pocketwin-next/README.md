@@ -21,8 +21,11 @@ and run independently.
 | Image pipeline: bounded download, EXIF strip, resize to JPEG thumb/display, local cache | Done |
 | Manual match overrides, alternative candidates, validation | Done |
 | Non-blocking metadata for the phone, stale-while-refresh, last-good-page retention | Done |
-| Fresh iOS app: setup, cover library, detail page, description Read more, genres/tags, gallery viewer, sources, manual match, settings | Done (needs Xcode build) |
-| Game video streaming, input injection, audio, custom touch layouts | Not in this milestone; original bridge still runs separately |
+| Fresh iOS app: setup, cover library, detail page, description Read more, genres/tags, gallery viewer, sources, manual match, settings | Done |
+| PWG2 game stream: launch-by-ID session, client-area capture, phone stream screen, pause/stop | Done in code; real-device test pending |
+| Phone input: pointer, click, wheel, look mode, keyboard text, release on every exit path | Done in code; gate test on the real Windows build pending |
+| Audio: PWG2 PCM chunks with bounded phone jitter buffer (max 350 ms lead) | Done in code; per-app routing not started (no device swap yet) |
+| Custom touch layouts: per-game profiles, editor, presets, import/export | Not started — fixed default layout in the stream screen for now |
 
 The iOS target contains no QEMU, CocoaSpice, JIT/StikDebug, base image, or
 WebDAV code. It only knows the PocketWin Next bridge API.
@@ -40,8 +43,14 @@ pocketwin-next/
 │   │   ├── images.py           # safe image fetch + JPEG re-encode + cache
 │   │   ├── f95_session.py      # F95 login + F95/LewdCorner browser-cookie import (PC only)
 │   │   ├── secret_vault.py     # Windows DPAPI-protected session blob
+│   │   ├── protocol.py         # PWG2 packet/frame/audio wire format
+│   │   ├── input.py            # Phone input validation + held-state tracking
+│   │   ├── session.py          # Streaming session, capture loop, teardown
+│   │   ├── stream_server.py    # Authenticated PWG2 TCP server + bounded queues
+│   │   ├── windows_backend.py  # Windows window discovery, mss capture, SendInput
+│   │   ├── status.py           # Launch/waiting status frames
 │   │   └── main.py             # `serve`, `login-f95`, `import-cookies`, `list`, `refresh`
-│   ├── tests/                  # 62 fixture-backed tests
+│   ├── tests/                  # 109 fixture-backed tests
 │   ├── bridge.example.json
 │   ├── start_bridge.bat
 │   └── requirements.txt
@@ -60,16 +69,15 @@ cd pocketwin-next\bridge
 python -m pip install -r requirements.txt
 copy bridge.example.json bridge.json
 # Edit bridge.json: set libraryRoots to your folder-of-games folder(s)
-python run_bridge.py serve --config bridge.json
-# or: python -m pocketwin_bridge serve --config bridge.json
+python -m pocketwin_bridge serve --config bridge.json
 ```
 
 Or pass folders directly without a config file:
 
 ```powershell
-python run_bridge.py serve --root "G:\XLibrary"
+python -m pocketwin_bridge serve --root "G:\XLibrary"
 # Single executable instead of a folder:
-python run_bridge.py serve --game "G:\XLibrary\Some Game\Game.exe"
+python -m pocketwin_bridge serve --game "G:\XLibrary\Some Game\Game.exe"
 ```
 
 On start the bridge prints its LAN addresses and pairing token, for example:
@@ -78,6 +86,7 @@ On start the bridge prints its LAN addresses and pairing token, for example:
 PocketWin Next bridge is running
   API          http://0.0.0.0:9780/api/v1
   LAN          http://192.168.0.11:9780/api/v1
+  Game stream  PWG2 on TCP port 9777
   Pairing token <random token>
 ```
 
@@ -94,8 +103,8 @@ stable hashes of the executable path; the phone never sends file paths.
 ### Useful bridge commands
 
 ```powershell
-python run_bridge.py list --root "G:\XLibrary"
-python run_bridge.py refresh --root "G:\XLibrary" "Post Nut Calamity"
+python -m pocketwin_bridge list --root "G:\XLibrary"
+python -m pocketwin_bridge refresh --root "G:\XLibrary" "Post Nut Calamity"
 ```
 
 ## 2. F95 sign-in (stays on the PC)
@@ -106,7 +115,7 @@ bridge does not claim F95 content until you sign in there.
 Preferred: interactive login.
 
 ```powershell
-python run_bridge.py login-f95
+python -m pocketwin_bridge login-f95
 ```
 
 The username/password are submitted to the normal F95 login form, and only the
@@ -119,7 +128,7 @@ browser on the PC, export a **Netscape `cookies.txt`** for `f95zone.to`, and
 run:
 
 ```powershell
-python run_bridge.py import-cookies C:\path\to\cookies.txt --source f95
+python -m pocketwin_bridge import-cookies C:\path\to\cookies.txt --source f95
 ```
 
 Only F95-domain cookies are kept; everything else in the file is discarded.
@@ -150,7 +159,7 @@ If your PC gets that challenge:
 3. Run:
 
 ```powershell
-python run_bridge.py import-cookies C:\path\to\cookies.txt --source lewdcorner
+python -m pocketwin_bridge import-cookies C:\path\to\cookies.txt --source lewdcorner
 ```
 
 Those browser cookies are kept only for `lewdcorner.com` and stored with
@@ -261,20 +270,32 @@ The tests cover title matching, XenForo parsing, precedence/fallback,
 last-good-page retention, manual overrides, image resizing/EXIF stripping,
 private-address rejection, DPAPI session round-trip (where available), catalog
 identity, launch-by-ID, API auth and the end-to-end HTTP metadata/image flow.
+Streaming tests cover the PWG2 wire format, hello/auth rejection, frame and
+audio delivery, input validation, held-key release on disconnect/stop/exit,
+single-session exclusivity and the Linux/macOS-safe fallback backend.
 
 iOS unit tests (`PocketWinNextTests`) cover endpoint normalisation, metadata
 decoding/fallback rules and Keychain round-trip. They need macOS/Xcode to run
-and are wired into the `PocketWinNext` scheme.
+and are wired into the `PocketWinNext` scheme. GitHub Actions workflow
+`.github/workflows/build-pocketwin-next.yml` runs the bridge tests, the
+simulator XCTests and builds `PocketWinNext-unsigned.ipa`.
 
 ## Next milestones
 
-This repository currently delivers the **GPU-only shell and detail-page
-milestone** (library, detail page, catalog/launch, metadata, matching, images).
-Still to build in this new line, in order:
+Delivered in code and covered by backend tests: the **GPU-only shell and
+detail-page milestone**, the **PWG2 streaming session** and **phone input
+validation/tracking**. Still to do, in order:
 
-1. Video streaming from the PC session with a new GPU bridge service.
-2. Shared pointer input, PC keyboard/mouse pass-through, touch, and focus
-   confinement.
-3. Per-game audio routing to the phone with bounded playback.
-4. Customisable touch controls and per-game layouts (the replacement for the
-   fixed button bar).
+1. Real Windows gate tests for the streaming backend: window discovery on a
+   live game, mss client-area capture at the real aspect ratio, SendInput
+   pointer/keyboard pass-through next to a physical PC mouse and keyboard.
+2. Per-game audio routing to the phone (route game tree to the virtual cable,
+   capture the other end at its native format) with bounded playback and
+   guaranteed PC audio restoration; the phone-side 350 ms jitter cap is already
+   in place.
+3. Customisable touch controls: per-game profiles stored separately from the
+   library, placeable key/chord/mouse/wheel/D-pad/trackpad widgets, live
+   layout editor with move/resize/opacity/undo/presets/export/import, and a
+   *Post Nut Calamity* preset.
+4. Real-world validation with F95 cookies, a live game over Wi-Fi, screen
+   lock, disconnect and bridge kill.
