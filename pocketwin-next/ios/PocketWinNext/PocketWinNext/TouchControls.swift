@@ -215,6 +215,7 @@ final class TrackpadUIView: UIView {
     var onClick: ((Int) -> Void)?
 
     private weak var primaryTouch: UITouch?
+    private var activeTouches = Set<UITouch>()
     private var lastPoint: CGPoint = .zero
     private var accumX: CGFloat = 0
     private var accumY: CGFloat = 0
@@ -222,31 +223,29 @@ final class TrackpadUIView: UIView {
     private var maxTouches = 1
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeTouches.formUnion(touches)
         if primaryTouch == nil, let touch = touches.first {
             primaryTouch = touch
             lastPoint = touch.location(in: self)
             accumX = 0
             accumY = 0
             totalMove = 0
-            maxTouches = max(1, event?.allTouches?.count ?? 1)
+            maxTouches = 1
         }
+        maxTouches = max(maxTouches, activeTouches.count)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let primaryTouch, touches.contains(primaryTouch) else { return }
-        let activeCount = event?.allTouches?.filter {
-            $0.phase == .began || $0.phase == .moved || $0.phase == .stationary
-        }.count ?? 1
-        guard activeCount == 1 else { return }
         let point = primaryTouch.location(in: self)
-        if lastPoint == .zero {
-            lastPoint = point
-            return
-        }
         let dx = point.x - lastPoint.x
         let dy = point.y - lastPoint.y
         lastPoint = point
         totalMove += abs(dx) + abs(dy)
+        // Only a single finger on this trackpad drives relative movement;
+        // fingers resting on other widgets must not turn a look drag into a
+        // tap, and two fingers on the trackpad are reserved for a right click.
+        guard activeTouches.count == 1, maxTouches == 1 else { return }
         accumX += dx * 1.7
         accumY += dy * 1.7
         let stepX = Int(accumX)
@@ -259,21 +258,36 @@ final class TrackpadUIView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let primaryTouch else { return }
+        guard let primaryTouch else {
+            activeTouches.subtract(touches)
+            resetIfIdle()
+            return
+        }
+        activeTouches.subtract(touches)
         if touches.contains(primaryTouch) {
             if totalMove < 12 {
                 onClick?(maxTouches >= 2 ? 1 : 0)
             }
             self.primaryTouch = nil
-            maxTouches = 1
         }
+        resetIfIdle()
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeTouches.subtract(touches)
         if let primaryTouch, touches.contains(primaryTouch) {
             self.primaryTouch = nil
-            maxTouches = 1
         }
+        resetIfIdle()
+    }
+
+    private func resetIfIdle() {
+        guard activeTouches.isEmpty else { return }
+        primaryTouch = nil
+        maxTouches = 1
+        totalMove = 0
+        accumX = 0
+        accumY = 0
     }
 }
 

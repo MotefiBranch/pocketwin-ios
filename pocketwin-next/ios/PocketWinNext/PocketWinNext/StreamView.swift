@@ -593,11 +593,11 @@ struct StreamView: View {
     }
 
     private func mouseButton(_ button: Int, _ down: Bool) {
-        if relativeLook {
-            stream.sendMouse(["relative": true, "dx": 0, "dy": 0, "button": button, "down": down])
-        } else {
-            stream.clickPointer(x: Double(lastCursor.x), y: Double(lastCursor.y), button: button, down: down)
-        }
+        // A dedicated mouse button widget presses the button at the PC's
+        // current cursor position. Sending it as a zero-delta relative event
+        // avoids teleporting the PC pointer back to an old absolute touch
+        // position while looking around with the trackpad.
+        stream.sendMouse(["relative": true, "dx": 0, "dy": 0, "button": button, "down": down])
     }
 
     private func handleTypedText(_ value: String) {
@@ -734,6 +734,72 @@ final class TouchSurfaceUIView: UIView {
 
 // MARK: - Hold button
 
+final class HoldUIView: UIView {
+    var onChange: ((Bool) -> Void)?
+    private var activeTouches = Set<UITouch>()
+    private var pressed = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+        backgroundColor = .clear
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        isMultipleTouchEnabled = true
+        backgroundColor = .clear
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeTouches.formUnion(touches)
+        update()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeTouches.subtract(touches)
+        update()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeTouches.subtract(touches)
+        update()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            activeTouches.removeAll()
+            update()
+        }
+    }
+
+    private func update() {
+        let nowPressed = !activeTouches.isEmpty
+        guard nowPressed != pressed else { return }
+        pressed = nowPressed
+        onChange?(nowPressed)
+    }
+}
+
+struct HoldTouchView: UIViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeUIView(context: Context) -> HoldUIView {
+        let view = HoldUIView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateUIView(_ uiView: HoldUIView, context: Context) {
+        uiView.onChange = onChange
+    }
+}
+
+/// A press-and-hold control that tracks the actual touches on its own view.
+/// Unlike a SwiftUI DragGesture, lifting one finger while another finger is
+/// still held keeps the control active, and the key/button is always released
+/// when the last touch ends or the view disappears.
 struct HoldButton<Content: View>: View {
     let action: (Bool) -> Void
     let content: Content
@@ -755,26 +821,19 @@ struct HoldButton<Content: View>: View {
                     .stroke(Color.white.opacity(0.18), lineWidth: 1)
             )
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        if !active {
-                            active = true
-                            action(true)
-                        }
-                    }
-                    .onEnded { _ in
-                        if active {
-                            active = false
-                            action(false)
-                        }
-                    }
+            .overlay(
+                HoldTouchView(onChange: { down in
+                    setActive(down)
+                })
             )
             .onDisappear {
-                if active {
-                    active = false
-                    action(false)
-                }
+                setActive(false)
             }
+    }
+
+    private func setActive(_ down: Bool) {
+        guard active != down else { return }
+        active = down
+        action(down)
     }
 }
