@@ -28,6 +28,7 @@ and run independently.
 | Custom touch layouts: per-game profiles stored separately from the library, key/chord/mouse/wheel/D-pad/joystick/trackpad widgets, live layout editor with move/resize/opacity/undo/presets/export/import, and a *Post Nut Calamity* preset | Implemented; simulator/device test pending |
 | Hide the game on the PC while streaming: layered alpha-1 window + `PrintWindow` capture, restored on disconnect/close | Verified on Windows with *Post Nut Calamity* via `windows_gate.py --hide-on-pc` (streaming frames live, invisible on desktop, hit-testable, style restored); real-phone test pending |
 | Lock mouse & keyboard to the game: foreground + `ClipCursor` to the game client on phone input, toggle from the stream top bar; leave focus and clip on unlock/disconnect | Verified on Windows via `windows_gate.py --input-lock` combined with `--hide-on-pc --audio` (clicks/keys reach hidden game, unlock restores focus/clip, disconnect releases); real-phone test pending |
+| Attach to a game already running on the PC (manually started or surviving a bridge restart) instead of spawning a duplicate hidden window | Verified on Windows: launch reported the existing PID and streamed its visible window; 137 bridge tests pass |
 
 The iOS target contains no QEMU, CocoaSpice, JIT/StikDebug, base image, or
 WebDAV code. It only knows the PocketWin Next bridge API.
@@ -39,7 +40,8 @@ pocketwin-next/
 ├── bridge/                     # Python PC companion
 │   ├── pocketwin_bridge/
 │   │   ├── api.py              # HTTP API + bearer-token auth
-│   │   ├── catalog.py          # find games, launch by opaque ID
+│   │   ├── catalog.py          # find games, launch/attach by opaque ID
+│   │   ├── processes.py        # find an existing game process to attach to
 │   │   ├── metadata_service.py # precedence, overrides, SQLite cache
 │   │   ├── sources/xenforo.py  # F95 + LewdCorner parsers/adapters
 │   │   ├── images.py           # safe image fetch + JPEG re-encode + cache
@@ -53,7 +55,7 @@ pocketwin-next/
 │   │   ├── windows_backend.py  # Windows window discovery, mss capture, SendInput
 │   │   ├── status.py           # Launch/waiting status frames
 │   │   └── main.py             # `serve`, `login-f95`, `import-cookies`, `list`, `refresh`
-│   ├── tests/                  # 131 fixture-backed tests
+│   ├── tests/                  # 137 fixture-backed tests
 │   ├── bridge.example.json
 │   ├── start_bridge.bat
 │   └── requirements.txt
@@ -211,8 +213,8 @@ All endpoints except `GET /api/v1/health` require
 | GET | `/games/{id}/metadata` | Metadata only (cached or pending) |
 | POST | `/games/{id}/refresh` | Schedule a refresh; returns current/pending metadata |
 | PUT | `/games/{id}/match` | Set/clear `f95Url`, `lewdcornerUrl`, `title`, `developer` |
-| POST | `/games/{id}/launch` | Launch that exact game; optional `{"extraArgs":[]}` |
-| POST | `/games/{id}/stop` | Stop a game launched by this bridge process |
+| POST | `/games/{id}/launch` | Launch that exact game, or attach to its existing process; optional `{"extraArgs":[]}` |
+| POST | `/games/{id}/stop` | Stop a game launched or attached by this bridge process |
 | GET | `/images/{imageId}?size=thumb\|display` | Locally cached JPEG; ETag/304 supported |
 
 Metadata responses include `status` (`pending`, `ready`, `partial`,
@@ -272,7 +274,8 @@ python -m pytest
 The tests cover title matching, XenForo parsing, precedence/fallback,
 last-good-page retention, manual overrides, image resizing/EXIF stripping,
 private-address rejection, DPAPI session round-trip (where available), catalog
-identity, launch-by-ID, API auth and the end-to-end HTTP metadata/image flow.
+identity, launch-by-ID, attaching to an already-running game process, API auth
+and the end-to-end HTTP metadata/image flow.
 Streaming tests cover the PWG2 wire format, hello/auth rejection, frame and
 audio delivery, input validation, held-key release on disconnect/stop/exit,
 single-session exclusivity and the Linux/macOS-safe fallback backend. Audio

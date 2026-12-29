@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .config import BridgeConfig
+from .processes import find_running_process
 
 _IGNORED_DIRS = {
     "_commonredist",
@@ -184,10 +185,12 @@ class GameCatalog:
         *,
         popen_factory: Optional[Callable[..., Any]] = None,
         clock: Optional[Callable[[], float]] = None,
+        process_probe: Optional[Callable[[Path], Any]] = None,
     ) -> None:
         self.config = config
         self._popen_factory = popen_factory or subprocess.Popen
         self._clock = clock or time.time
+        self._process_probe = process_probe or find_running_process
         self._lock = threading.RLock()
         self._games: dict[str, CatalogGame] = {}
         self._running: dict[str, Any] = {}
@@ -341,6 +344,24 @@ class GameCatalog:
             proc = self._running.get(game_id)
             if proc is not None and proc.poll() is None:
                 return {"ok": True, "gameId": game_id, "pid": proc.pid, "alreadyRunning": True}
+
+            # A game may still be running from a previous bridge process or
+            # started directly on the PC. Attach to that instance instead of
+            # spawning a duplicate (single-instance games hide the duplicate's
+            # window, leaving the phone stuck on "Launching..." forever).
+            existing = None
+            try:
+                existing = self._process_probe(game.executable)
+            except Exception:
+                existing = None
+            if existing is not None and existing.poll() is None:
+                self._running[game_id] = existing
+                return {
+                    "ok": True,
+                    "gameId": game_id,
+                    "pid": int(existing.pid),
+                    "alreadyRunning": True,
+                }
 
             args = [str(game.executable)]
             for raw in extra_args or []:

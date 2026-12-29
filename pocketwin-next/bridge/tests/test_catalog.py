@@ -168,6 +168,82 @@ def test_catalog_launches_the_tapped_game_by_id(tmp_path):
     assert len(factory.calls) == 2
 
 
+def test_catalog_attaches_to_an_existing_game_process(tmp_path):
+    library = tmp_path / "XLibrary"
+    exe = make_game(library / "Post Nut Calamity", "PostNutCalamity.exe", unity=True)
+    factory = FakePopenFactory()
+    existing = FakeProcess()
+    probed = []
+
+    def probe(path):
+        probed.append(path)
+        return existing
+
+    config = make_config(tmp_path, roots=[library])
+    catalog = GameCatalog(
+        config, popen_factory=factory, process_probe=probe
+    )
+    game = catalog.refresh()[0]
+
+    launched = catalog.launch(game.id)
+    assert launched == {
+        "ok": True,
+        "gameId": game.id,
+        "pid": existing.pid,
+        "alreadyRunning": True,
+    }
+    assert probed == [exe.resolve()]
+    assert factory.calls == []
+    assert catalog.running_process(game.id) is existing
+    assert catalog.running_ids() == [game.id]
+
+    # Once attached, later launches reuse the tracked handle without probing.
+    again = catalog.launch(game.id)
+    assert again["pid"] == existing.pid and again["alreadyRunning"] is True
+    assert len(probed) == 1
+    assert factory.calls == []
+
+    # Stop works for an attached process too.
+    assert catalog.stop(game.id) is True
+    assert existing.terminated is True
+    assert factory.calls == []
+
+    # A new launch after that process exits spawns a fresh instance.
+    spawned = catalog.launch(game.id)
+    assert spawned["alreadyRunning"] is False
+    assert len(factory.calls) == 1
+
+
+def test_launch_ignores_dead_or_failing_existing_process_probes(tmp_path):
+    library = tmp_path / "XLibrary"
+    make_game(library / "Game", "Game.exe")
+    factory = FakePopenFactory()
+    dead = FakeProcess()
+    dead.alive = False
+    probes = [dead]
+
+    def probe(path):
+        result = probes.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    catalog = GameCatalog(
+        make_config(tmp_path, roots=[library]),
+        popen_factory=factory,
+        process_probe=probe,
+    )
+    game = catalog.refresh()[0]
+
+    assert catalog.launch(game.id)["alreadyRunning"] is False
+    assert len(factory.calls) == 1
+
+    catalog._running.clear()
+    probes.append(RuntimeError("enumeration failed"))
+    assert catalog.launch(game.id)["alreadyRunning"] is False
+    assert len(factory.calls) == 2
+
+
 def test_launch_rejects_unknown_game_and_bad_arguments(tmp_path):
     library = tmp_path / "XLibrary"
     make_game(library / "Game", "Game.exe")
