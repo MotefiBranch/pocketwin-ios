@@ -286,6 +286,16 @@ checks status/frame delivery at the game's actual client size, injects pointer,
 click, key, wheel and release-all packets, disconnects and confirms the game
 keeps running for PC play, then reconnects and stops it with `STOP_GAME`.
 
+First passing run on this Windows build (Post Nut Calamity, Unity):
+
+- 1280×720 client area, JPEG frames at 1280×720, 30 fps target, ~25 ms capture;
+- a phone move to (0.65, 0.60) landed on the exact expected screen pixel
+  (0 px error) inside the game's client rectangle;
+- the Windows clip-cursor rectangle stayed the full virtual desktop before and
+  after, so the PC mouse is neither confined nor locked out;
+- disconnecting the phone left the game running and cleared the active session;
+- reconnecting attached to the same game and `STOP_GAME` stopped it.
+
 iOS unit tests (`PocketWinNextTests`) cover endpoint normalisation, metadata
 decoding/fallback rules and Keychain round-trip. They need macOS/Xcode to run
 and are wired into the `PocketWinNext` scheme. GitHub Actions workflow
