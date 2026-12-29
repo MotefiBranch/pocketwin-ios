@@ -124,4 +124,142 @@ final class PocketWinNextTests: XCTestCase {
         KeychainStore.delete()
         XCTAssertNil(KeychainStore.load())
     }
+
+    // MARK: - Custom touch controls
+
+    func testVirtualKeyNamesAndChordParsing() {
+        XCTAssertEqual(VirtualKeys.vk(named: "w"), VirtualKeys.w)
+        XCTAssertEqual(VirtualKeys.vk(named: "Space"), VirtualKeys.space)
+        XCTAssertEqual(VirtualKeys.vk(named: "ESC"), VirtualKeys.escape)
+        XCTAssertEqual(VirtualKeys.vk(named: "Shift"), VirtualKeys.shift)
+        XCTAssertEqual(VirtualKeys.vk(named: "F5"), 0x74)
+        XCTAssertEqual(VirtualKeys.vk(named: "0x41"), 65)
+        XCTAssertEqual(VirtualKeys.vk(named: "not-a-key"), nil)
+        XCTAssertEqual(VirtualKeys.parseKeyList("Shift + W"), [VirtualKeys.shift, VirtualKeys.w])
+        XCTAssertEqual(VirtualKeys.parseKeyList("ctrl,enter"), [0x11, VirtualKeys.enter])
+        XCTAssertEqual(VirtualKeys.parseKeyList("W, W"), [VirtualKeys.w])
+        XCTAssertNil(VirtualKeys.parseKeyList(""))
+        XCTAssertNil(VirtualKeys.parseKeyList("W + Nope"))
+        XCTAssertEqual(VirtualKeys.name(for: VirtualKeys.w), "W")
+        XCTAssertEqual(VirtualKeys.displayList([VirtualKeys.shift, VirtualKeys.w]), "Shift,W")
+    }
+
+    func testWidgetGeometryAndClampingStayOnScreen() {
+        let widget = TouchWidget(
+            kind: .key, label: "", keys: [VirtualKeys.w],
+            x: 0.95, y: -0.4, width: 2.0, height: 0.01, opacity: 4
+        ).clamped()
+        XCTAssertEqual(widget.width, 1.0)
+        XCTAssertEqual(widget.height, 0.04)
+        XCTAssertEqual(widget.x, 0.0)
+        XCTAssertEqual(widget.y, 0.0)
+        XCTAssertEqual(widget.opacity, 1.0)
+        let moved = widget.moved(toX: 0.5, y: 0.5)
+        XCTAssertEqual(moved.x, 0.0)
+        XCTAssertEqual(moved.y, 0.0)
+        let key = TouchWidget(
+            kind: .key, label: "Q", keys: [VirtualKeys.q, VirtualKeys.w],
+            x: 0.1, y: 0.1, width: 0.1, height: 0.1
+        )
+        XCTAssertEqual(key.effectiveKeys, [VirtualKeys.q])
+        let wheel = TouchWidget(
+            kind: .wheel, label: "W", wheelDelta: 0,
+            x: 0.1, y: 0.1, width: 0.1, height: 0.1
+        )
+        XCTAssertEqual(wheel.effectiveWheelDelta, 120)
+        let dpad = TouchWidget(
+            kind: .dpad, label: "D", keys: [VirtualKeys.w],
+            x: 0.1, y: 0.1, width: 0.2, height: 0.2
+        )
+        XCTAssertEqual(dpad.effectiveKeys, [VirtualKeys.w, VirtualKeys.a, VirtualKeys.s, VirtualKeys.d])
+    }
+
+    func testPostNutCalamityPresetCoversControlKinds() {
+        let json = """
+        {"id": "g_pnc", "title": "Post Nut Calamity", "folderName": "Post Nut Calamity", "engine": "Unity", "lastPlayedAt": ""}
+        """
+        let game = try! JSONDecoder().decode(CatalogGame.self, from: Data(json.utf8))
+        let profile = TouchProfile.preset(for: game)
+        XCTAssertEqual(profile.name, "Post Nut Calamity")
+        let kinds = Set(profile.widgets.map { $0.kind })
+        XCTAssertTrue(kinds.contains(.dpad))
+        XCTAssertTrue(kinds.contains(.trackpad))
+        XCTAssertTrue(kinds.contains(.mouseButton))
+        XCTAssertTrue(kinds.contains(.wheel))
+        XCTAssertTrue(kinds.contains(.key))
+        XCTAssertTrue(kinds.contains(.chord))
+        XCTAssertTrue(profile.widgets.allSatisfy { widget in
+            widget.x >= 0 && widget.y >= 0 && widget.x + widget.width <= 1.0001 && widget.y + widget.height <= 1.0001
+        })
+        XCTAssertEqual(Set(profile.widgets.map { $0.id }).count, profile.widgets.count)
+    }
+
+    func testTouchProfileStoreRoundTripAndExportImport() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pocketwin-profile-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = TouchProfileStore(directory: directory)
+        var custom = TouchProfile.standardPreset()
+        custom.name = "My layout"
+        custom.widgets[0].x = 0.2
+        custom.widgets[0].opacity = 0.5
+        try store.save(custom, for: "g/odd id")
+        let loaded = try XCTUnwrap(store.load(gameID: "g/odd id"))
+        XCTAssertEqual(loaded.name, "My layout")
+        XCTAssertEqual(loaded.widgets.count, custom.widgets.count)
+        XCTAssertEqual(loaded.widgets[0].x, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(loaded.widgets[0].opacity, 0.5, accuracy: 0.0001)
+
+        let exported = try loaded.exportData()
+        let imported = try TouchProfile.decode(exported)
+        XCTAssertEqual(imported, loaded)
+        XCTAssertEqual(TouchProfileStore.fileName(for: "g/odd id"), "g_odd_id.json")
+        XCTAssertNil(store.load(gameID: "missing"))
+
+        let legacy = Data("""
+        {"name": "Old export", "widgets": [{"kind": "key", "keys": [87]}]}
+        """.utf8)
+        let decoded = try TouchProfile.decode(legacy)
+        XCTAssertEqual(decoded.name, "Old export")
+        XCTAssertEqual(decoded.widgets.count, 1)
+        XCTAssertEqual(decoded.widgets[0].label, "Key")
+        XCTAssertEqual(decoded.widgets[0].x, 0.4, accuracy: 0.0001)
+        XCTAssertThrowsError(try TouchProfile.decode(Data("not json".utf8)))
+    }
+
+    func testTouchProfileEditorPresetsUndoAndMutations() {
+        let editor = TouchProfileEditor(profile: TouchProfile.standardPreset())
+        let initialCount = editor.profile.widgets.count
+        let id = editor.addWidget(.wheel)
+        XCTAssertEqual(editor.profile.widgets.count, initialCount + 1)
+        XCTAssertTrue(editor.canUndo)
+        XCTAssertNotNil(editor.widget(id: id))
+
+        editor.liveUpdateWidget(id: id) { widget in
+            widget.x = 0.33
+            widget.wheelDelta = -120
+        }
+        XCTAssertEqual(editor.widget(id: id)?.x ?? 0, 0.33, accuracy: 0.0001)
+
+        editor.updateWidget(id: id) { widget in
+            widget.opacity = 0.95
+        }
+        XCTAssertEqual(editor.widget(id: id)?.opacity ?? 0, 0.95, accuracy: 0.0001)
+
+        editor.removeWidget(id: id)
+        XCTAssertNil(editor.widget(id: id))
+        XCTAssertEqual(editor.profile.widgets.count, initialCount)
+
+        editor.applyPreset(TouchProfile.postNutCalamityPreset())
+        XCTAssertEqual(editor.profile.name, "Post Nut Calamity")
+        XCTAssertFalse(editor.profile.id.uuidString.isEmpty)
+
+        editor.clearWidgets()
+        XCTAssertTrue(editor.profile.widgets.isEmpty)
+        while editor.canUndo {
+            editor.undo()
+        }
+        XCTAssertEqual(editor.profile.name, "Standard")
+        XCTAssertFalse(editor.canUndo)
+    }
 }

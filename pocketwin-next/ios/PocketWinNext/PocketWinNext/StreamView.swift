@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 enum VirtualKeys {
     static let escape: UInt16 = 0x1B
@@ -37,12 +38,29 @@ struct StreamView: View {
     let endpoint: StreamEndpoint
 
     @StateObject private var stream = StreamSession()
+    @StateObject private var editor: TouchProfileEditor
+    private let profileStore: TouchProfileStore
     @State private var relativeLook = false
     @State private var lastCursor = CGPoint(x: 0.5, y: 0.5)
     @State private var keyboardText = ""
     @State private var lastTypedCount = 0
     @State private var showKeyboard = false
     @FocusState private var keyboardFocused: Bool
+    @State private var editingProfile = false
+    @State private var selectedWidgetID: UUID?
+    @State private var showProfileImporter = false
+    @State private var showProfileExporter = false
+    @State private var exportDocument = TouchProfileDocument(profile: TouchProfile.standardPreset())
+    @State private var profileAlert: String?
+
+    init(game: CatalogGame, endpoint: StreamEndpoint) {
+        self.game = game
+        self.endpoint = endpoint
+        let store = TouchProfileStore()
+        self.profileStore = store
+        let initial = store.load(gameID: game.id) ?? TouchProfile.preset(for: game)
+        _editor = StateObject(wrappedValue: TouchProfileEditor(profile: initial))
+    }
 
     var body: some View {
         ZStack {
@@ -77,7 +95,17 @@ struct StreamView: View {
                 }
             )
             .ignoresSafeArea()
-            .allowsHitTesting(stream.canSendInput)
+            .allowsHitTesting(stream.canSendInput && !editingProfile)
+
+            if stream.canSendInput {
+                if editingProfile {
+                    TouchEditorLayer(editor: editor, selectedID: $selectedWidgetID)
+                        .ignoresSafeArea()
+                } else {
+                    TouchControlsLayer(profile: editor.profile, input: inputActions)
+                        .allowsHitTesting(true)
+                }
+            }
 
             if !stream.canSendInput {
                 statusOverlay
@@ -85,17 +113,56 @@ struct StreamView: View {
 
             VStack(spacing: 0) {
                 topBar
-                Spacer()
-                if stream.canSendInput {
-                    if showKeyboard {
-                        keyboardBar
+                if stream.canSendInput && editingProfile {
+                    editorToolbar
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    Spacer(minLength: 0)
+                    editorInspector
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                } else {
+                    Spacer()
+                    if stream.canSendInput {
+                        if showKeyboard {
+                            keyboardBar
+                        }
                     }
-                    bottomControls
                 }
             }
         }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
+        .fileImporter(
+            isPresented: $showProfileImporter,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            handleImport(result)
+        }
+        .fileExporter(
+            isPresented: $showProfileExporter,
+            document: exportDocument,
+            contentType: .json,
+            defaultFilename: "\(editor.profile.name) touch profile"
+        ) { result in
+            if case .failure(let error) = result,
+               (error as NSError).code != NSUserCancelledError {
+                profileAlert = "Could not export the profile: \(error.localizedDescription)"
+            }
+        }
+        .alert(
+            "Touch profile",
+            isPresented: Binding(
+                get: { profileAlert != nil },
+                set: { if !$0 { profileAlert = nil } }
+            ),
+            presenting: profileAlert
+        ) { _ in
+            Button("OK", role: .cancel) { profileAlert = nil }
+        } message: { message in
+            Text(message)
+        }
         .onAppear {
             stream.start(
                 endpoint: endpoint,
@@ -106,6 +173,9 @@ struct StreamView: View {
             )
         }
         .onDisappear {
+            if editingProfile {
+                saveProfile()
+            }
             stream.disconnect()
         }
     }
@@ -171,6 +241,9 @@ struct StreamView: View {
     private var topBar: some View {
         HStack(spacing: 8) {
             Button {
+                if editingProfile {
+                    saveProfile()
+                }
                 stream.disconnect()
                 dismiss()
             } label: {
@@ -193,7 +266,7 @@ struct StreamView: View {
 
             Spacer(minLength: 6)
 
-            if stream.canSendInput {
+            if stream.canSendInput && !editingProfile {
                 hudButton("keyboard", active: showKeyboard) {
                     showKeyboard.toggle()
                     if !showKeyboard { keyboardFocused = false }
@@ -205,6 +278,10 @@ struct StreamView: View {
                     relativeLook.toggle()
                 }
                 .accessibilityLabel(relativeLook ? "Mouse look mode on" : "Mouse look mode off")
+                hudButton("slider.horizontal.3", active: false) {
+                    beginEditing()
+                }
+                .accessibilityLabel("Edit touch controls")
 
                 Button {
                     stream.releaseAllInputs()
@@ -227,6 +304,17 @@ struct StreamView: View {
                         .background(Color.red.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .accessibilityLabel("Stop game on the PC")
+            } else if stream.canSendInput && editingProfile {
+                Button {
+                    finishEditing()
+                } label: {
+                    Text("Done")
+                        .font(.footnote.weight(.bold))
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(Color.pwAccent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .accessibilityLabel("Finish editing touch controls")
             }
         }
         .foregroundStyle(.white)
@@ -302,78 +390,194 @@ struct StreamView: View {
         }
     }
 
-    private var bottomControls: some View {
-        HStack(alignment: .bottom) {
-            dpad
-            Spacer(minLength: 8)
-            mouseCluster
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
-    }
+    // MARK: - Custom touch controls
 
-    private var dpad: some View {
-        VStack(spacing: 6) {
-            HoldButton(action: { key(VirtualKeys.w, $0) }) { keyLabel("W") }
-            HStack(spacing: 6) {
-                HoldButton(action: { key(VirtualKeys.a, $0) }) { keyLabel("A") }
-                HoldButton(action: { key(VirtualKeys.s, $0) }) { keyLabel("S") }
-                HoldButton(action: { key(VirtualKeys.d, $0) }) { keyLabel("D") }
+    private var inputActions: TouchInputActions {
+        TouchInputActions(
+            keyDown: { vk in key(vk, true) },
+            keyUp: { vk in key(vk, false) },
+            mouseDown: { button in mouseButton(button, true) },
+            mouseUp: { button in mouseButton(button, false) },
+            wheel: { delta in stream.sendWheel(delta) },
+            relativeMove: { dx, dy in stream.moveRelative(dx: dx, dy: dy) },
+            click: { button in
+                mouseButton(button, true)
+                mouseButton(button, false)
             }
-            HStack(spacing: 6) {
-                HoldButton(action: { key(VirtualKeys.e, $0) }) { keyLabel("E") }
-                HoldButton(action: { key(VirtualKeys.q, $0) }) { keyLabel("Q") }
-                HoldButton(action: { key(VirtualKeys.r, $0) }) { keyLabel("R") }
-            }
-        }
+        )
     }
 
-    private func keyLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.footnote.weight(.bold))
-            .foregroundStyle(.white)
-            .frame(width: 48, height: 44)
-    }
-
-    private var mouseCluster: some View {
-        VStack(alignment: .trailing, spacing: 8) {
+    private var editorToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                wheelButton("WHEEL ▲", delta: 120)
-                wheelButton("WHEEL ▼", delta: -120)
-            }
-            HStack(spacing: 8) {
-                HoldButton(action: { mouseButton(1, $0) }) {
-                    Text("RIGHT")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(height: 44)
+                editorPill("arrow.uturn.backward", "Undo", disabled: !editor.canUndo) {
+                    editor.undo()
+                    if let id = selectedWidgetID, editor.widget(id: id) == nil {
+                        selectedWidgetID = nil
+                    }
                 }
-                HoldButton(action: { mouseButton(0, $0) }) {
-                    Text("LEFT")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .frame(height: 44)
+                Menu {
+                    ForEach(TouchWidgetKind.allCases) { kind in
+                        Button {
+                            selectedWidgetID = editor.addWidget(kind)
+                        } label: {
+                            Label(kind.title, systemImage: kind.systemImage)
+                        }
+                    }
+                } label: {
+                    editorPillLabel("plus", "Add")
+                }
+                Menu {
+                    Button {
+                        applyPreset(TouchProfile.postNutCalamityPreset())
+                    } label: {
+                        Label("Post Nut Calamity", systemImage: "gamecontroller")
+                    }
+                    Button {
+                        applyPreset(TouchProfile.standardPreset())
+                    } label: {
+                        Label("Standard", systemImage: "gamecontroller")
+                    }
+                    Button {
+                        applyPreset(TouchProfile.preset(for: game))
+                    } label: {
+                        Label("Reset to game preset", systemImage: "arrow.counterclockwise")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        editor.clearWidgets()
+                        selectedWidgetID = nil
+                    } label: {
+                        Label("Clear all widgets", systemImage: "trash")
+                    }
+                } label: {
+                    editorPillLabel("square.stack.3d.up", "Presets")
+                }
+                editorPill("square.and.arrow.up", "Export") {
+                    exportDocument = TouchProfileDocument(profile: editor.profile)
+                    showProfileExporter = true
+                }
+                editorPill("square.and.arrow.down", "Import") {
+                    showProfileImporter = true
                 }
             }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.black.opacity(0.62))
+        )
     }
 
-    private func wheelButton(_ title: String, delta: Int) -> some View {
-        Button {
-            stream.sendWheel(delta)
-        } label: {
+    private func editorPillLabel(_ systemName: String, _ title: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: systemName)
+                .font(.caption.weight(.bold))
             Text(title)
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .frame(height: 40)
-                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(Color.white.opacity(0.18), lineWidth: 1)
-                )
+                .font(.caption.weight(.semibold))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .frame(height: 34)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.white.opacity(0.12))
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func editorPill(_ systemName: String, _ title: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            editorPillLabel(systemName, title)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
+    }
+
+    private var editorInspector: some View {
+        Group {
+            if let id = selectedWidgetID, editor.widget(id: id) != nil {
+                WidgetInspector(editor: editor, id: id) {
+                    editor.removeWidget(id: id)
+                    selectedWidgetID = nil
+                }
+            } else {
+                VStack(spacing: 4) {
+                    Text("Tap a control to select it")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text("Drag to move, drag the purple corner to resize. Add or load a preset above, then tap Done to play.")
+                        .font(.caption)
+                        .foregroundStyle(Color.pwMuted)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.black.opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+        )
+    }
+
+    private func beginEditing() {
+        stream.releaseAllInputs()
+        showKeyboard = false
+        keyboardFocused = false
+        selectedWidgetID = nil
+        editingProfile = true
+    }
+
+    private func finishEditing() {
+        stream.releaseAllInputs()
+        selectedWidgetID = nil
+        editingProfile = false
+        saveProfile()
+    }
+
+    private func applyPreset(_ preset: TouchProfile) {
+        editor.applyPreset(preset)
+        selectedWidgetID = nil
+    }
+
+    private func saveProfile() {
+        do {
+            try profileStore.save(editor.profile, for: game.id)
+        } catch {
+            profileAlert = "Could not save the touch profile: \(error.localizedDescription)"
+        }
+    }
+
+    private func handleImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessing {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            do {
+                let data = try Data(contentsOf: url)
+                let imported = try TouchProfile.decode(data)
+                editor.replace(with: imported)
+                selectedWidgetID = nil
+            } catch {
+                profileAlert = "Could not import that profile: \(error.localizedDescription)"
+            }
+        case .failure(let error):
+            if (error as NSError).code != NSUserCancelledError {
+                profileAlert = "Could not import that profile: \(error.localizedDescription)"
+            }
         }
     }
 

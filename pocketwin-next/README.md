@@ -25,7 +25,7 @@ and run independently.
 | PWG2 game stream: launch-by-ID session, client-area capture, phone stream screen, pause/stop | Backend smoke-tested on Windows with *Post Nut Calamity* (1280×720, 30 fps, disconnect keeps game, Stop Game stops it); real-phone test pending |
 | Phone input: pointer, click, wheel, look mode, keyboard text, release on every exit path | Done in code and accepted by a live Windows session; physical PC mouse/keyboard + phone-IPC gate test pending |
 | Audio: per-game process-tree routing to a virtual cable, native-format WASAPI capture, PWG2 PCM chunks, bounded phone jitter buffer (max 350 ms lead) | Verified on Windows with *Post Nut Calamity* via `windows_gate.py --audio` (44.1 kHz stereo, route and defaults restored); real-phone test pending |
-| Custom touch layouts: per-game profiles, editor, presets, import/export | Not started — fixed default layout in the stream screen for now |
+| Custom touch layouts: per-game profiles stored separately from the library, key/chord/mouse/wheel/D-pad/trackpad widgets, live layout editor with move/resize/opacity/undo/presets/export/import, and a *Post Nut Calamity* preset | Implemented; simulator/device test pending |
 
 The iOS target contains no QEMU, CocoaSpice, JIT/StikDebug, base image, or
 WebDAV code. It only knows the PocketWin Next bridge API.
@@ -51,7 +51,7 @@ pocketwin-next/
 │   │   ├── windows_backend.py  # Windows window discovery, mss capture, SendInput
 │   │   ├── status.py           # Launch/waiting status frames
 │   │   └── main.py             # `serve`, `login-f95`, `import-cookies`, `list`, `refresh`
-│   ├── tests/                  # 128 fixture-backed tests
+│   ├── tests/                  # 129 fixture-backed tests
 │   ├── bridge.example.json
 │   ├── start_bridge.bat
 │   └── requirements.txt
@@ -316,7 +316,9 @@ Windows audio implementation notes:
   spawned thread fails with `WdmSyncIoctl` / `PaErrorCode -9999`.
 - Routes are restored by matching the executable path while ignoring the
   `\Device\HarddiskVolumeN` prefix, because Windows may renumber volumes between
-  boots and leave an older volume prefix in the persisted registry key.
+  boots and leave an older volume prefix in the persisted registry key. If
+  routing creates a second key under the new volume number, restore writes the
+  old values back to the original key and deletes the duplicate.
 - The default playback device is never changed unless `audioAllowDefaultSwap`
   is explicitly enabled; when enabled it is restored on session close.
 
@@ -330,9 +332,41 @@ First passing run on this Windows build (Post Nut Calamity, Unity):
 - disconnecting the phone left the game running and cleared the active session;
 - reconnecting attached to the same game and `STOP_GAME` stopped it.
 
+## Touch controls
+
+Every game gets its own touch layout, stored separately from the library in
+`Application Support/PocketWinNext/Profiles/<game id>.json` (the library
+catalog is untouched). Opening a stream loads the saved layout, or the game
+preset when none exists (`Post Nut Calamity` gets its preset, other games get
+`Standard`).
+
+Tap the sliders button in the stream's top bar to open the layout editor:
+
+- Tap a widget to select it; drag it to move it and drag the purple corner
+  handle to resize it. Geometry is clamped to the screen.
+- Use **Add** to place Key, Chord, Mouse button, Wheel, D-pad or Trackpad
+  widgets. A Key holds one key, a Chord holds up to four keys together, a
+  D-pad holds four directional keys (up, left, down, right), and a Trackpad
+  drags the mouse relatively and clicks on a quick tap.
+- The inspector changes the label, key/chord/D-pad mapping, left/right button,
+  wheel direction and opacity. Keys accept letters, digits, `Space`, `Shift`,
+  `Ctrl`, `Alt`, `Tab`, `Esc`, `Enter`, `Backspace`, arrows, `F1`–`F12` or a
+  numeric virtual-key code.
+- **Undo** steps back through edits; **Presets** loads
+  *Post Nut Calamity*, *Standard*, the game default, or clears the layout.
+- **Export** writes the profile as JSON through the system share sheet;
+  **Import** reads a profile JSON from Files. Imported profiles are sanitised
+  (clamped geometry, duplicate IDs replaced, at most 80 widgets).
+- **Done** saves the profile and returns to play mode; leaving the editor via
+  Back also saves it. Widgets never swallow touches outside their own bounds,
+  so the rest of the screen remains the pointer surface and PC keyboard/mouse
+  stay untouched.
+
 iOS unit tests (`PocketWinNextTests`) cover endpoint normalisation, metadata
-decoding/fallback rules and Keychain round-trip. They need macOS/Xcode to run
-and are wired into the `PocketWinNext` scheme. GitHub Actions workflow
+decoding/fallback rules, Keychain round-trip, virtual-key/chord parsing,
+widget clamping, the *Post Nut Calamity* preset, profile store/export/import
+round-trip and editor mutations/undo. They need macOS/Xcode to run and are
+wired into the `PocketWinNext` scheme. GitHub Actions workflow
 `.github/workflows/build-pocketwin-next.yml` runs the bridge tests, the
 simulator XCTests and builds `PocketWinNext-unsigned.ipa`.
 
