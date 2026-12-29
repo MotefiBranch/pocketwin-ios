@@ -90,6 +90,9 @@ enum GPUBridgeSettings {
     static let enabledKey = "gpuBridgeEnabled"
     static let hostKey = "gpuBridgeHost"
     static let portKey = "gpuBridgePort"
+    static let autoWakeEnabledKey = "gpuBridgeAutoWakeEnabled"
+    static let wakePortKey = "gpuBridgeWakePort"
+    static let wakeTokenKey = "gpuBridgeWakeToken"
 
     static var isEnabled: Bool {
         get { UserDefaults.standard.bool(forKey: enabledKey) }
@@ -107,6 +110,56 @@ enum GPUBridgeSettings {
             return v > 0 && v <= 65535 ? UInt16(v) : 9777
         }
         set { UserDefaults.standard.set(Int(newValue), forKey: portKey) }
+    }
+
+    static var autoWakeEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: autoWakeEnabledKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: autoWakeEnabledKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: autoWakeEnabledKey) }
+    }
+
+    static var wakePort: UInt16 {
+        get {
+            let v = UserDefaults.standard.integer(forKey: wakePortKey)
+            return v > 0 && v <= 65535 ? UInt16(v) : 9778
+        }
+        set { UserDefaults.standard.set(Int(newValue), forKey: wakePortKey) }
+    }
+
+    static var wakeToken: String {
+        get { UserDefaults.standard.string(forKey: wakeTokenKey) ?? "" }
+        set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: wakeTokenKey) }
+    }
+}
+
+struct WakeResponse: Codable, Equatable {
+    let ok: Bool
+    let started: Bool?
+    let alreadyRunning: Bool?
+    let port: Int?
+    let error: String?
+}
+
+enum PWK1WakeCodec {
+    static func encodeWakeRequest(token: String) -> Data {
+        let obj: [String: String] = ["cmd": "wake", "token": token.trimmingCharacters(in: .whitespacesAndNewlines)]
+        var data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
+        data.append(0x0A) // newline delimiter
+        return data
+    }
+
+    static func decodeWakeResponse(_ data: Data) -> WakeResponse? {
+        let trimmed: Data
+        if let nl = data.firstIndex(of: 0x0A) {
+            trimmed = Data(data[data.startIndex..<nl])
+        } else {
+            trimmed = data
+        }
+        return try? JSONDecoder().decode(WakeResponse.self, from: trimmed)
     }
 }
 
@@ -137,6 +190,7 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
     private let queue = DispatchQueue(label: "com.pocketwin.gpubridge")
     private var receiveBuffer = Data()
     private var isStopping = false
+    private var attemptedAutoWake = false
 
     var displayView: AnyView {
         AnyView(RemoteGPUBridgeDisplayView(backend: self))
@@ -146,7 +200,14 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
         let host = GPUBridgeSettings.host
         let port = NWEndpoint.Port(rawValue: GPUBridgeSettings.port) ?? 9777
         isStopping = false
+        attemptedAutoWake = false
+        receiveBuffer = Data()
         state = .booting
+        connect(config: config, host: host, port: port)
+    }
+
+    private func connect(config: VMConfiguration, host: String, port: NWEndpoint.Port) {
+        connection?.cancel()
         appendLog("[GPUBridge] Connecting to \(host):\(port)...")
 
         let conn = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
@@ -154,7 +215,7 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
 
         conn.stateUpdateHandler = { [weak self] nwState in
             Task { @MainActor in
-                guard let self, !self.isStopping else { return }
+                guard let self, !self.isStopping, self.connection === conn else { return }
                 switch nwState {
                 case .ready:
                     self.appendLog("[GPUBridge] TCP connected; sending HELLO...")
@@ -169,12 +230,11 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
                     }
                     self.startReceiveLoop()
                 case .waiting(let err):
-                    self.appendLog("[GPUBridge] Waiting: \(err.localizedDescription)")
-                    self.state = .error("Cannot reach \(host):\(port) — \(err.localizedDescription)")
+                    self.handleConnectFailure(config: config, host: host, port: port, reason: err.localizedDescription)
                 case .failed(let err):
-                    self.state = .error("GPU Bridge failed: \(err.localizedDescription)")
+                    self.handleConnectFailure(config: config, host: host, port: port, reason: err.localizedDescription)
                 case .cancelled:
-                    if !self.isStopping {
+                    if !self.isStopping && self.connection === conn {
                         self.state = .stopped
                     }
                 default:
@@ -183,6 +243,94 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
             }
         }
         conn.start(queue: queue)
+    }
+
+    private func handleConnectFailure(config: VMConfiguration, host: String, port: NWEndpoint.Port, reason: String) {
+        let wakeToken = GPUBridgeSettings.wakeToken
+        let wakePort = GPUBridgeSettings.wakePort
+        guard !attemptedAutoWake, GPUBridgeSettings.autoWakeEnabled, !wakeToken.isEmpty else {
+            appendLog("[GPUBridge] Cannot reach \(host):\(port): \(reason)")
+            state = .error("Cannot reach \(host):\(port) — \(reason)")
+            return
+        }
+
+        attemptedAutoWake = true
+        connection?.cancel()
+        connection = nil
+        appendLog("[GPUBridge] Bridge offline — sending auto-wake to \(host):\(wakePort)...")
+
+        Task { @MainActor in
+            let wakeResult = await Self.sendWakeRequest(host: host, port: wakePort, token: wakeToken)
+            guard !self.isStopping else { return }
+            switch wakeResult {
+            case .success(let resp):
+                if resp.ok {
+                    let note = (resp.alreadyRunning == true) ? "already running" : "started"
+                    self.appendLog("[GPUBridge] PC bridge \(note); reconnecting to \(host):\(port)...")
+                    self.connect(config: config, host: host, port: port)
+                } else {
+                    let errMsg = resp.error ?? "Wake rejected by PC"
+                    self.appendLog("[GPUBridge] Auto-wake failed: \(errMsg)")
+                    self.state = .error("Auto-wake failed: \(errMsg)")
+                }
+            case .failure(let err):
+                self.appendLog("[GPUBridge] Auto-wake unreachable: \(err.localizedDescription)")
+                self.state = .error("Bridge offline and wake service unreachable (\(host):\(wakePort))")
+            }
+        }
+    }
+
+    private static func sendWakeRequest(host: String, port: UInt16, token: String) async -> Result<WakeResponse, Error> {
+        let nwPort = NWEndpoint.Port(rawValue: port) ?? 9778
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        let queue = DispatchQueue(label: "com.pocketwin.wake")
+
+        return await withCheckedContinuation { continuation in
+            var resumed = false
+            let finish: (Result<WakeResponse, Error>) -> Void = { result in
+                guard !resumed else { return }
+                resumed = true
+                conn.cancel()
+                continuation.resume(returning: result)
+            }
+
+            let timeoutWork = DispatchWorkItem {
+                finish(.failure(NSError(domain: "PWK1", code: -1, userInfo: [NSLocalizedDescriptionKey: "Wake request timed out"])))
+            }
+            queue.asyncAfter(deadline: .now() + 15.0, execute: timeoutWork)
+
+            conn.stateUpdateHandler = { st in
+                switch st {
+                case .ready:
+                    let payload = PWK1WakeCodec.encodeWakeRequest(token: token)
+                    conn.send(content: payload, completion: .contentProcessed { sendErr in
+                        if let sendErr {
+                            timeoutWork.cancel()
+                            finish(.failure(sendErr))
+                            return
+                        }
+                        conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, recvErr in
+                            timeoutWork.cancel()
+                            if let recvErr {
+                                finish(.failure(recvErr))
+                                return
+                            }
+                            if let data, let resp = PWK1WakeCodec.decodeWakeResponse(data) {
+                                finish(.success(resp))
+                            } else {
+                                finish(.failure(NSError(domain: "PWK1", code: -2, userInfo: [NSLocalizedDescriptionKey: "Invalid wake response"])))
+                            }
+                        }
+                    })
+                case .failed(let err), .waiting(let err):
+                    timeoutWork.cancel()
+                    finish(.failure(err))
+                default:
+                    break
+                }
+            }
+            conn.start(queue: queue)
+        }
     }
 
     func stop() async {

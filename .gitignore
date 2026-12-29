@@ -1,6 +1,8 @@
 # Secrets & local downloads
 .env
 *.opdownload
+wifi-gpu-bridge/wake_token.txt
+wifi-gpu-bridge/*.log
 
 # Build outputs & temp objects
 *.obj

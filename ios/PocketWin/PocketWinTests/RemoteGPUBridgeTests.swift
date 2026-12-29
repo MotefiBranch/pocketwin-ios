@@ -89,4 +89,16 @@ final class RemoteGPUBridgeTests: XCTestCase {
         XCTAssertEqual(decodedTypes, [.hello, .status, .frame])
         XCTAssertTrue(buf.isEmpty)
     }
+
+    func testWakeCodecRoundTrip() {
+        let req = PWK1WakeCodec.encodeWakeRequest(token: " abc123 ")
+        XCTAssertEqual(req.last, 0x0A)
+        let parsed = try? JSONSerialization.jsonObject(with: req.dropLast()) as? [String: String]
+        XCTAssertEqual(parsed?["cmd"], "wake")
+        XCTAssertEqual(parsed?["token"], "abc123")
+
+        let respData = Data("{\"ok\":true,\"started\":true,\"port\":9777}\n".utf8)
+        let resp = PWK1WakeCodec.decodeWakeResponse(respData)
+        XCTAssertEqual(resp, WakeResponse(ok: true, started: true, alreadyRunning: nil, port: 9777, error: nil))
+    }
 }

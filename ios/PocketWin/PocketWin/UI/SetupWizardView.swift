@@ -11,6 +11,9 @@ struct SetupWizardView: View {
     @State private var gpuBridgeEnabled = GPUBridgeSettings.isEnabled
     @State private var gpuBridgeHost = GPUBridgeSettings.host
     @State private var gpuBridgePort = String(GPUBridgeSettings.port)
+    @State private var gpuBridgeAutoWake = GPUBridgeSettings.autoWakeEnabled
+    @State private var gpuBridgeWakePort = String(GPUBridgeSettings.wakePort)
+    @State private var gpuBridgeWakeToken = GPUBridgeSettings.wakeToken
 
     var body: some View {
         NavigationStack {
@@ -71,7 +74,24 @@ struct SetupWizardView: View {
                                 GPUBridgeSettings.port = p
                             }
                         }
-                    Text("Run `python wifi-gpu-bridge/gpu_bridge_server.py --game <path>` on your Windows PC to keep game VRAM/textures on the PC GPU.")
+                    Toggle("Auto-start PC bridge when offline", isOn: $gpuBridgeAutoWake)
+                        .onChange(of: gpuBridgeAutoWake) { val in
+                            GPUBridgeSettings.autoWakeEnabled = val
+                        }
+                    TextField("Wake Port (default 9778)", text: $gpuBridgeWakePort)
+                        .keyboardType(.numberPad)
+                        .onChange(of: gpuBridgeWakePort) { val in
+                            if let p = UInt16(val.trimmingCharacters(in: .whitespacesAndNewlines)), p > 0 {
+                                GPUBridgeSettings.wakePort = p
+                            }
+                        }
+                    SecureField("Wake Token (from install_wake_service.ps1)", text: $gpuBridgeWakeToken)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .onChange(of: gpuBridgeWakeToken) { val in
+                            GPUBridgeSettings.wakeToken = val
+                        }
+                    Text("Run wifi-gpu-bridge\\install_wake_service.ps1 once on Windows to register the on-demand bridge task and get your Wake Token.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
