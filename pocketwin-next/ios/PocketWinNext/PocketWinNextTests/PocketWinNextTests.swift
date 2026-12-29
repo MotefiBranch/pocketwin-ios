@@ -204,23 +204,23 @@ final class PocketWinNextTests: XCTestCase {
     func testDirectionalControlMapsFingerPositionAnywhereInBounds() {
         let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
         let deadzone = 0.22
-        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 50, y: 10), in: bounds, deadzone: deadzone), [0])
-        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 10, y: 50), in: bounds, deadzone: deadzone), [1])
-        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 50, y: 90), in: bounds, deadzone: deadzone), [2])
-        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 90, y: 50), in: bounds, deadzone: deadzone), [3])
-        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 50, y: 50), in: bounds, deadzone: deadzone), [])
-        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 88, y: 12), in: bounds, deadzone: deadzone), [0, 3])
-        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 12, y: 88), in: bounds, deadzone: deadzone), [1, 2])
+        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 50, y: 10), bounds: bounds, deadzone: deadzone), [0])
+        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 10, y: 50), bounds: bounds, deadzone: deadzone), [1])
+        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 50, y: 90), bounds: bounds, deadzone: deadzone), [2])
+        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 90, y: 50), bounds: bounds, deadzone: deadzone), [3])
+        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 50, y: 50), bounds: bounds, deadzone: deadzone), [])
+        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 88, y: 12), bounds: bounds, deadzone: deadzone), [0, 3])
+        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 12, y: 88), bounds: bounds, deadzone: deadzone), [1, 2])
         // Sliding from W toward A releases W and presses A, even when the
         // finger never lifted from the original touch point.
-        let w = DirectionalControlUIView.directions(for: CGPoint(x: 50, y: 8), in: bounds, deadzone: deadzone)
-        let a = DirectionalControlUIView.directions(for: CGPoint(x: 8, y: 50), in: bounds, deadzone: deadzone)
+        let w = DirectionalControlUIView.directions(for: CGPoint(x: 50, y: 8), bounds: bounds, deadzone: deadzone)
+        let a = DirectionalControlUIView.directions(for: CGPoint(x: 8, y: 50), bounds: bounds, deadzone: deadzone)
         XCTAssertEqual(w, [0])
         XCTAssertEqual(a, [1])
         XCTAssertTrue(w.isDisjoint(with: a))
         // Dragging outside the widget continues to resolve to the nearest edge.
-        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 50, y: -40), in: bounds, deadzone: deadzone), [0])
-        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 140, y: 50), in: bounds, deadzone: deadzone), [3])
+        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 50, y: -40), bounds: bounds, deadzone: deadzone), [0])
+        XCTAssertEqual(DirectionalControlUIView.directions(for: CGPoint(x: 140, y: 50), bounds: bounds, deadzone: deadzone), [3])
     }
 
     func testDirectionalControlTracksFingerPositionAcrossWholeWidget() {
