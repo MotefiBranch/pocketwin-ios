@@ -209,12 +209,13 @@ class WindowsRouteRegistry:
             value = cls._DEVICE_PREFIX.sub("", value)
         return value
 
-    def _find_subkey(self, nt_path: str) -> Optional[str]:
+    def _find_subkeys(self, nt_path: str) -> list[str]:
         import winreg
 
         exact = self._path_key(nt_path, strip_device=False)
         stem = self._path_key(nt_path, strip_device=True)
-        fallback: Optional[str] = None
+        exact_matches: list[str] = []
+        fallback_matches: list[str] = []
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.ROOT) as root:
                 count = winreg.QueryInfoKey(root)[0]
@@ -227,17 +228,18 @@ class WindowsRouteRegistry:
                         continue
                     candidate = self._path_key(default, strip_device=False)
                     if candidate == exact:
-                        return name
+                        exact_matches.append(name)
                     # Windows may keep an older \Device\HarddiskVolumeN prefix
                     # after enumeration order changes between boots.
-                    if (
-                        fallback is None
-                        and self._path_key(default, strip_device=True) == stem
-                    ):
-                        fallback = name
+                    elif self._path_key(default, strip_device=True) == stem:
+                        fallback_matches.append(name)
         except FileNotFoundError:
-            return None
-        return fallback
+            return []
+        return exact_matches + fallback_matches
+
+    def _find_subkey(self, nt_path: str) -> Optional[str]:
+        matches = self._find_subkeys(nt_path)
+        return matches[0] if matches else None
 
     def snapshot(self, exe_path: str) -> Optional[dict[str, Any]]:
         if os.name != "nt":
@@ -247,9 +249,10 @@ class WindowsRouteRegistry:
         nt_path = self._nt_path(exe_path)
         if nt_path is None:
             return None
-        subkey = self._find_subkey(nt_path)
-        if subkey is None:
+        matches = self._find_subkeys(nt_path)
+        if not matches:
             return None
+        subkey = matches[0]
         values: dict[str, tuple[int, Any]] = {}
         try:
             with winreg.OpenKey(
@@ -262,24 +265,19 @@ class WindowsRouteRegistry:
                     values[name] = (kind, value)
         except OSError:
             return None
-        return {"subkey": subkey, "nt_path": nt_path, "values": values}
+        return {
+            "subkey": subkey,
+            "subkeys": matches,
+            "nt_path": nt_path,
+            "values": values,
+        }
 
-    def restore(self, exe_path: str, snapshot: Optional[dict[str, Any]]) -> None:
-        if os.name != "nt":
-            return
-        import winreg
-
-        nt_path = self._nt_path(exe_path)
-        if nt_path is None:
-            return
-        subkey = self._find_subkey(nt_path)
-        if subkey is None and snapshot:
-            subkey = snapshot.get("subkey")
-        if subkey is None:
-            return
+    def _clear_values(self, winreg, subkey: str) -> None:
         path = f"{self.ROOT}\\{subkey}"
         try:
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_ALL_ACCESS)
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_ALL_ACCESS
+            )
         except FileNotFoundError:
             return
         with key:
@@ -298,7 +296,47 @@ class WindowsRouteRegistry:
                     winreg.DeleteValue(key, name)
                 except OSError:
                     pass
-            values = (snapshot or {}).get("values", {})
+
+    def restore(self, exe_path: str, snapshot: Optional[dict[str, Any]]) -> None:
+        if os.name != "nt":
+            return
+        import winreg
+
+        nt_path = self._nt_path(exe_path)
+        if nt_path is None:
+            return
+        matches = self._find_subkeys(nt_path)
+        if snapshot:
+            primary = snapshot.get("subkey")
+            known = set(snapshot.get("subkeys") or ([primary] if primary else []))
+        else:
+            primary = matches[0] if matches else None
+            known = set()
+        # Routing under a renumbered volume can create a second key for the
+        # same executable; drop keys that did not exist before we routed.
+        for name in matches:
+            if name in known:
+                continue
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, f"{self.ROOT}\\{name}")
+            except OSError:
+                self._clear_values(winreg, name)
+        if primary is None:
+            primary = matches[0] if matches else None
+        if primary is None:
+            return
+        self._clear_values(winreg, primary)
+        path = f"{self.ROOT}\\{primary}"
+        values = (snapshot or {}).get("values", {})
+        if not values:
+            return
+        try:
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_ALL_ACCESS
+            )
+        except FileNotFoundError:
+            return
+        with key:
             for name, (kind, value) in values.items():
                 try:
                     winreg.SetValueEx(key, name, 0, int(kind), value)

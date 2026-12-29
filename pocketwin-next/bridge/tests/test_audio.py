@@ -121,6 +121,79 @@ def test_registry_path_matching_tolerates_volume_renumbering(monkeypatch):
     assert registry._find_subkey(r"\Device\HarddiskVolume10\Nope\nope.exe") is None
 
 
+def test_registry_restore_drops_duplicate_key_made_on_renumbered_volume(monkeypatch):
+    exe = r"\Device\HarddiskVolume10\XLibrary\Post Nut Calamity\v0.4.2\Post Nut Calamity.exe"
+    old_path = r"\Device\HarddiskVolume9\XLibrary\Post Nut Calamity\v0.4.2\Post Nut Calamity.exe"
+    keys = {
+        "d203833a_0": {"": (old_path, 1), "0": (1, "old")},
+        "b29c72c2_0": {"": (exe, 1), "0": (1, "new")},
+    }
+
+    class Key:
+        def __init__(self, values=None, names=None):
+            self.values = values
+            self.names = names
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def open_key(hive, path, *args):
+        if path == audio.WindowsRouteRegistry.ROOT:
+            return Key(names=sorted(keys))
+        name = path.rsplit("\\", 1)[-1]
+        if name not in keys:
+            raise FileNotFoundError(path)
+        return Key(values=keys[name])
+
+    def delete_key(hive, path):
+        name = path.rsplit("\\", 1)[-1]
+        if name not in keys:
+            raise FileNotFoundError(path)
+        del keys[name]
+
+    def enum_value(key, index):
+        names = list(key.values)
+        if index >= len(names):
+            raise OSError
+        name = names[index]
+        kind, value = key.values[name]
+        return name, value, kind
+
+    winreg = types.SimpleNamespace(
+        HKEY_CURRENT_USER=0,
+        KEY_READ=1,
+        KEY_ALL_ACCESS=2,
+        OpenKey=open_key,
+        QueryInfoKey=lambda key: (
+            len(key.names or ()), len(key.values or {})
+        ),
+        EnumKey=lambda key, index: key.names[index],
+        QueryValueEx=lambda key, name: key.values[name],
+        EnumValue=enum_value,
+        DeleteValue=lambda key, name: key.values.pop(name),
+        SetValueEx=lambda key, name, reserved, kind, value: key.values.__setitem__(
+            name, (kind, value)
+        ),
+        DeleteKey=delete_key,
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    monkeypatch.setattr(audio, "os", types.SimpleNamespace(name="nt"))
+    registry = audio.WindowsRouteRegistry()
+    monkeypatch.setattr(registry, "_nt_path", lambda path: exe)
+    snapshot = {
+        "subkey": "d203833a_0",
+        "subkeys": ["d203833a_0"],
+        "values": {"0": (1, "old")},
+    }
+    registry.restore(exe, snapshot)
+    assert "b29c72c2_0" not in keys
+    assert keys["d203833a_0"]["0"] == (1, "old")
+    assert keys["d203833a_0"][""] == (old_path, 1)
+
+
 def make_router(**overrides):
     root_pid = overrides.pop("root_pid", 10)
     policy = overrides.pop("policy", FakePolicy())

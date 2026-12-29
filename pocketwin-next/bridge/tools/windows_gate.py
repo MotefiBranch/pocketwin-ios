@@ -503,8 +503,11 @@ def _route_state(snapshot):
     if not snapshot:
         return {}
     return {
-        key: list(value) if isinstance(value, tuple) else value
-        for key, value in (snapshot.get("values") or {}).items()
+        "subkey": snapshot.get("subkey"),
+        "values": {
+            key: list(value) if isinstance(value, tuple) else value
+            for key, value in (snapshot.get("values") or {}).items()
+        },
     }
 
 
