@@ -41,6 +41,12 @@ class BridgeConfig:
     http_timeout_seconds: float = 20.0
     f95_base_url: str = "https://f95zone.to"
     lewdcorner_base_url: str = "https://lewdcorner.com"
+    audio_enabled: bool = True
+    audio_capture_device: str = "CABLE-B Output"
+    audio_playback_device: str = "CABLE-B Input"
+    audio_allow_default_swap: bool = False
+    audio_jitter_chunks: int = 8
+    audio_fallback_grace_seconds: float = 2.0
 
     @property
     def token_path(self) -> Path:
@@ -108,6 +114,12 @@ class BridgeConfig:
             "httpTimeoutSeconds": "http_timeout_seconds",
             "f95BaseUrl": "f95_base_url",
             "lewdcornerBaseUrl": "lewdcorner_base_url",
+            "audioEnabled": "audio_enabled",
+            "audioCaptureDevice": "audio_capture_device",
+            "audioPlaybackDevice": "audio_playback_device",
+            "audioAllowDefaultSwap": "audio_allow_default_swap",
+            "audioJitterChunks": "audio_jitter_chunks",
+            "audioFallbackGraceSeconds": "audio_fallback_grace_seconds",
         }
         for json_key, attr in key_map.items():
             if json_key in raw:

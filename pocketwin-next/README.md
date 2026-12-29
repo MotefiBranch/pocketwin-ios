@@ -24,7 +24,7 @@ and run independently.
 | Fresh iOS app: setup, cover library, detail page, description Read more, genres/tags, gallery viewer, sources, manual match, settings | Done |
 | PWG2 game stream: launch-by-ID session, client-area capture, phone stream screen, pause/stop | Backend smoke-tested on Windows with *Post Nut Calamity* (1280×720, 30 fps, disconnect keeps game, Stop Game stops it); real-phone test pending |
 | Phone input: pointer, click, wheel, look mode, keyboard text, release on every exit path | Done in code and accepted by a live Windows session; physical PC mouse/keyboard + phone-IPC gate test pending |
-| Audio: PWG2 PCM chunks with bounded phone jitter buffer (max 350 ms lead) | Done in code; per-app routing not started (no device swap yet) |
+| Audio: per-game process-tree routing to a virtual cable, native-format WASAPI capture, PWG2 PCM chunks, bounded phone jitter buffer (max 350 ms lead) | Verified on Windows with *Post Nut Calamity* via `windows_gate.py --audio` (44.1 kHz stereo, route and defaults restored); real-phone test pending |
 | Custom touch layouts: per-game profiles, editor, presets, import/export | Not started — fixed default layout in the stream screen for now |
 
 The iOS target contains no QEMU, CocoaSpice, JIT/StikDebug, base image, or
@@ -44,13 +44,14 @@ pocketwin-next/
 │   │   ├── f95_session.py      # F95 login + F95/LewdCorner browser-cookie import (PC only)
 │   │   ├── secret_vault.py     # Windows DPAPI-protected session blob
 │   │   ├── protocol.py         # PWG2 packet/frame/audio wire format
+│   │   ├── audio.py            # Per-app audio routing, virtual-cable capture, PCM chunking
 │   │   ├── input.py            # Phone input validation + held-state tracking
 │   │   ├── session.py          # Streaming session, capture loop, teardown
 │   │   ├── stream_server.py    # Authenticated PWG2 TCP server + bounded queues
 │   │   ├── windows_backend.py  # Windows window discovery, mss capture, SendInput
 │   │   ├── status.py           # Launch/waiting status frames
 │   │   └── main.py             # `serve`, `login-f95`, `import-cookies`, `list`, `refresh`
-│   ├── tests/                  # 109 fixture-backed tests
+│   ├── tests/                  # 128 fixture-backed tests
 │   ├── bridge.example.json
 │   ├── start_bridge.bat
 │   └── requirements.txt
@@ -272,19 +273,52 @@ private-address rejection, DPAPI session round-trip (where available), catalog
 identity, launch-by-ID, API auth and the end-to-end HTTP metadata/image flow.
 Streaming tests cover the PWG2 wire format, hello/auth rejection, frame and
 audio delivery, input validation, held-key release on disconnect/stop/exit,
-single-session exclusivity and the Linux/macOS-safe fallback backend.
+single-session exclusivity and the Linux/macOS-safe fallback backend. Audio
+tests cover process-tree routing, persisted-route snapshot/restore (including
+volume-prefix renumbering), the opt-in default-device fallback, PCM framing,
+the bounded queue and capture lifecycle with mocked devices.
 
 The real Windows gate smoke test is run manually with a live game:
 
 ```powershell
 cd pocketwin-next\bridge
 python tools\windows_gate.py --game "Post Nut Calamity"
+python tools\windows_gate.py --game "Post Nut Calamity" --audio
 ```
 
 It launches through the real catalog/session path, waits for the game window,
 checks status/frame delivery at the game's actual client size, injects pointer,
 click, key, wheel and release-all packets, disconnects and confirms the game
 keeps running for PC play, then reconnects and stops it with `STOP_GAME`.
+
+With `--audio` it also verifies HELLO advertises `audio: true`, AUDIO chunks
+arrive aligned in the game's native format with non-silent RMS, the game
+process was routed to `CABLE-B Input`, the route was persisted while streaming,
+`CABLE-B Output` was captured at its native format, and both the prior
+per-app route and the PC's default playback devices are restored afterwards.
+
+A `--audio` gate pass with *Post Nut Calamity* (Unity) captured 150 chunks
+(about 3 seconds of 44.1 kHz stereo PCM) with non-silent RMS, while the game
+stayed responsive to input, survived phone disconnect and stopped on
+`STOP_GAME`.
+
+Windows audio implementation notes:
+
+- Per-app routing uses the undocumented `AudioPolicyConfig`
+  `SetPersistedDefaultAudioEndpoint` COM call. Windows only accepts a route
+  once the game owns a live audio session, so the router polls the game's
+  process tree while the session runs.
+- DirectSound streams move to the cable immediately after the route is
+  accepted; a raw WASAPI stream that was opened before routing keeps its old
+  endpoint until it is reopened.
+- The audio capture thread initializes COM (`CoInitializeEx`) before opening
+  the PortAudio WASAPI input stream. Without it, WASAPI capture on a freshly
+  spawned thread fails with `WdmSyncIoctl` / `PaErrorCode -9999`.
+- Routes are restored by matching the executable path while ignoring the
+  `\Device\HarddiskVolumeN` prefix, because Windows may renumber volumes between
+  boots and leave an older volume prefix in the persisted registry key.
+- The default playback device is never changed unless `audioAllowDefaultSwap`
+  is explicitly enabled; when enabled it is restored on session close.
 
 First passing run on this Windows build (Post Nut Calamity, Unity):
 
@@ -304,20 +338,16 @@ simulator XCTests and builds `PocketWinNext-unsigned.ipa`.
 
 ## Next milestones
 
-Delivered in code and covered by backend tests: the **GPU-only shell and
-detail-page milestone**, the **PWG2 streaming session** and **phone input
-validation/tracking**. Still to do, in order:
+Delivered and verified on Windows: the **GPU-only shell and detail-page
+milestone**, the **PWG2 streaming session** (window discovery, mss client-area
+capture, SendInput pointer/keyboard pass-through, disconnect/stop behaviour) and
+**per-game audio routing/capture** to the phone with bounded playback and route
+restoration. Still to do, in order:
 
-1. Real Windows gate tests for the streaming backend: window discovery on a
-   live game, mss client-area capture at the real aspect ratio, SendInput
-   pointer/keyboard pass-through next to a physical PC mouse and keyboard.
-2. Per-game audio routing to the phone (route game tree to the virtual cable,
-   capture the other end at its native format) with bounded playback and
-   guaranteed PC audio restoration; the phone-side 350 ms jitter cap is already
-   in place.
-3. Customisable touch controls: per-game profiles stored separately from the
+1. Customisable touch controls: per-game profiles stored separately from the
    library, placeable key/chord/mouse/wheel/D-pad/trackpad widgets, live
    layout editor with move/resize/opacity/undo/presets/export/import, and a
    *Post Nut Calamity* preset.
-4. Real-world validation with F95 cookies, a live game over Wi-Fi, screen
-   lock, disconnect and bridge kill.
+2. Real-world validation: F95 cookie login, a live game over Wi-Fi with audio
+   playback, physical PC mouse/keyboard alongside phone input, screen lock,
+   disconnect and bridge kill.

@@ -358,7 +358,7 @@ class SessionManager:
         *,
         catalog: GameCatalog,
         backend_factory: Callable[[], SessionBackend],
-        audio_factory: Optional[Callable[[], Optional[AudioCapture]]] = None,
+        audio_factory: Optional[Callable[[int], Optional[AudioCapture]]] = None,
     ) -> None:
         self.catalog = catalog
         self.backend_factory = backend_factory
@@ -396,7 +396,13 @@ class SessionManager:
                 raise SessionError(str(exc)) from exc
             pid = int(launched["pid"])
             backend = self.backend_factory()
-            audio = self.audio_factory() if self.audio_factory is not None else None
+            audio: Optional[AudioCapture] = None
+            if self.audio_factory is not None:
+                try:
+                    audio = self.audio_factory(pid)
+                except Exception:
+                    log.exception("Could not create audio capture for pid %s", pid)
+                    audio = None
             proc = self.catalog.running_process(hello.game_id)
             session = StreamSession(
                 game_id=hello.game_id,

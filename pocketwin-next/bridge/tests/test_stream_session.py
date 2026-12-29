@@ -191,7 +191,7 @@ def test_capture_errors_do_not_kill_the_session():
 
 def test_audio_chunks_flow_only_when_requested():
     audio = FakeAudioCapture()
-    manager, _, _ = make_manager(audio_factory=lambda: audio)
+    manager, _, _ = make_manager(audio_factory=lambda pid: audio)
     client = FakeClient()
     session = manager.open(make_hello(audio=True), client)
     assert client.wait_for(lambda frames, audio_chunks, statuses: len(audio_chunks) >= 2)

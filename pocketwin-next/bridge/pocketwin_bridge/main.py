@@ -16,6 +16,7 @@ from typing import Optional
 
 from . import SERVICE_NAME, __version__
 from .api import BridgeApp, create_server
+from .audio import create_audio_factory
 from .catalog import GameCatalog
 from .config import BridgeConfig, load_config
 from .f95_session import (
@@ -140,7 +141,11 @@ def build_stack(config: BridgeConfig, token: Optional[str] = None) -> Stack:
         lewdcorner_session=lc_session,
         f95=f95_source,
         lewdcorner=lc_source,
-        sessions=SessionManager(catalog=catalog, backend_factory=create_backend),
+        sessions=SessionManager(
+            catalog=catalog,
+            backend_factory=create_backend,
+            audio_factory=create_audio_factory(config),
+        ),
         token=pairing_token,
     )
 

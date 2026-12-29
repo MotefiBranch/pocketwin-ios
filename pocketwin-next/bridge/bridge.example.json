@@ -10,5 +10,11 @@
   "metadataTtlSeconds": 604800,
   "maxGalleryImages": 12,
   "f95BaseUrl": "https://f95zone.to",
-  "lewdcornerBaseUrl": "https://lewdcorner.com"
+  "lewdcornerBaseUrl": "https://lewdcorner.com",
+  "audioEnabled": true,
+  "audioCaptureDevice": "CABLE-B Output",
+  "audioPlaybackDevice": "CABLE-B Input",
+  "audioAllowDefaultSwap": false,
+  "audioJitterChunks": 8,
+  "audioFallbackGraceSeconds": 2.0
 }

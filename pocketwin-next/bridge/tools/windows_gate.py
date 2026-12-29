@@ -11,7 +11,10 @@ client, and verifies:
   real shared system cursor; the cursor is not clipped or confined;
 * key, click, wheel and RELEASE_ALL packets are accepted without errors;
 * disconnecting the phone keeps the game running for PC keyboard/mouse play;
-* reconnecting and sending STOP_GAME stops the process.
+* reconnecting and sending STOP_GAME stops the process;
+* with ``--audio``: AUDIO chunks arrive aligned and non-silent in the game's
+  native format from the virtual cable, per-app routing reached the game,
+  and both the route and default playback devices are restored on close.
 
 Usage (from ``pocketwin-next/bridge``)::
 
@@ -24,7 +27,10 @@ import argparse
 import ctypes
 import io
 import json
+import logging
+import math
 import socket
+import struct
 import sys
 import tempfile
 import time
@@ -36,10 +42,16 @@ if str(ROOT) not in sys.path:
 
 from PIL import Image  # noqa: E402
 
+from pocketwin_bridge.audio import (  # noqa: E402
+    WindowsRouteRegistry,
+    create_audio_factory,
+    current_default_playback_ids,
+)
 from pocketwin_bridge.catalog import GameCatalog  # noqa: E402
 from pocketwin_bridge.config import BridgeConfig  # noqa: E402
 from pocketwin_bridge.protocol import (  # noqa: E402
     MessageType,
+    decode_audio,
     decode_frame,
     decode_json,
     encode_json,
@@ -85,7 +97,11 @@ def _client_rect(hwnd: int) -> tuple[int, int, int, int]:
 
 
 class GateFailure(RuntimeError):
-    pass
+    results: dict | None = None
+
+    def __init__(self, message: str, results: dict | None = None) -> None:
+        super().__init__(message)
+        self.results = results
 
 
 def _recv_until(sock, wanted: set[int], timeout: float, on_packet=None):
@@ -156,7 +172,15 @@ def run(args: argparse.Namespace) -> dict:
         raise GateFailure(f"game {args.game!r} not found; catalog has {[g.title for g in catalog.list_games()]}")
     game = matches[0]
 
-    manager = SessionManager(catalog=catalog, backend_factory=create_backend)
+    audio_factory = create_audio_factory(config) if args.audio else None
+    registry = WindowsRouteRegistry() if args.audio else None
+    route_before = registry.snapshot(str(game.executable)) if registry is not None else None
+    defaults_before = current_default_playback_ids() if args.audio else {}
+    manager = SessionManager(
+        catalog=catalog,
+        backend_factory=create_backend,
+        audio_factory=audio_factory,
+    )
     token = "gate-token"
     server = StreamServer(host="127.0.0.1", port=int(args.port), pairing_token=token, manager=manager)
     server.start_background()
@@ -186,6 +210,8 @@ def run(args: argparse.Namespace) -> dict:
             raise GateFailure(f"HELLO rejected: {hello_data}")
         if hello_data.get("gameId") != game.id:
             raise GateFailure("HELLO reply has the wrong gameId")
+        if args.audio and hello_data.get("audio") is not True:
+            raise GateFailure("HELLO did not report audio=true")
 
         statuses = []
         first_frame = None
@@ -193,13 +219,27 @@ def run(args: argparse.Namespace) -> dict:
         streaming = False
         client_width = client_height = 0
         hwnd = 0
+        audio_chunks = 0
+        audio_bytes = 0
+        audio_samples = 0
+        audio_square_sum = 0.0
+        audio_rates: set[int] = set()
+        audio_channels: set[int] = set()
+        audio_bad_chunks = 0
+        audio_unaligned = 0
+        audio_deadline = 0.0
+        streaming_since = 0.0
 
         def on_packet(msg_type, payload):
             nonlocal first_frame, frame_count, streaming, client_width, client_height, hwnd
+            nonlocal audio_chunks, audio_bytes, audio_samples, audio_square_sum
+            nonlocal audio_bad_chunks, audio_unaligned, audio_deadline, streaming_since
             if msg_type == MessageType.STATUS:
                 status = decode_json(payload)
                 statuses.append(status)
                 if status.get("state") == "streaming":
+                    if not streaming:
+                        streaming_since = time.monotonic()
                     streaming = True
                     client_width = int(status.get("clientWidth") or 0)
                     client_height = int(status.get("clientHeight") or 0)
@@ -218,11 +258,54 @@ def run(args: argparse.Namespace) -> dict:
                     }
                     if args.save_frame:
                         Path(args.save_frame).write_bytes(frame.jpeg)
-
+            elif msg_type == MessageType.AUDIO and args.audio:
+                try:
+                    chunk = decode_audio(payload)
+                except ValueError:
+                    audio_bad_chunks += 1
+                    return
+                audio_chunks += 1
+                audio_rates.add(chunk.sample_rate)
+                audio_channels.add(chunk.channels)
+                frame_bytes = chunk.channels * 2
+                if len(chunk.pcm) == 0 or len(chunk.pcm) % frame_bytes:
+                    audio_unaligned += 1
+                else:
+                    count = len(chunk.pcm) // 2
+                    samples = struct.unpack("<%dh" % count, chunk.pcm)
+                    chunk_square = sum(
+                        (sample / 32768.0) ** 2 for sample in samples
+                    )
+                    audio_samples += count
+                    audio_bytes += len(chunk.pcm)
+                    audio_square_sum += chunk_square
+                    if (
+                        args.audio
+                        and audio_deadline == 0.0
+                        and count
+                        and math.sqrt(chunk_square / count) >= args.min_audio_rms
+                    ):
+                        # The verification window starts when the game first
+                        # produces audible sound, not when idle cable noise
+                        # happens to arrive during startup.
+                        audio_deadline = time.monotonic() + args.audio_seconds
         on_packet_fn = on_packet
         deadline = time.monotonic() + args.timeout
-        while time.monotonic() < deadline and not (streaming and frame_count >= args.frames):
-            packet = recv_packet_with_timeout(sock, 1.0)
+        while time.monotonic() < deadline:
+            now = time.monotonic()
+            frames_done = streaming and frame_count >= args.frames
+            if args.audio:
+                if audio_deadline > 0.0:
+                    audio_done = now >= audio_deadline and audio_chunks >= 5
+                elif streaming and streaming_since and now >= streaming_since + args.audio_timeout:
+                    audio_done = True
+                else:
+                    audio_done = False
+            else:
+                audio_done = True
+            if frames_done and audio_done:
+                break
+            packet = recv_packet_with_timeout(sock, 0.25)
             if packet is None:
                 continue
             msg_type, payload = packet
@@ -240,6 +323,70 @@ def run(args: argparse.Namespace) -> dict:
             raise GateFailure("no frames received")
         if hwnd <= 0:
             raise GateFailure("status did not include a window handle")
+
+        audio_rms = (
+            math.sqrt(audio_square_sum / audio_samples) if audio_samples else 0.0
+        )
+        audio_summary = {
+            "chunks": audio_chunks,
+            "bytes": audio_bytes,
+            "samples": audio_samples,
+            "rates": sorted(audio_rates),
+            "channels": sorted(audio_channels),
+            "badChunks": audio_bad_chunks,
+            "unalignedChunks": audio_unaligned,
+            "rms": round(audio_rms, 6),
+            "peak": round(math.sqrt(audio_square_sum / audio_samples) * 1.414, 6)
+            if audio_samples
+            else 0.0,
+        }
+        results["audio"] = audio_summary
+        if args.audio:
+            def fail(message: str):
+                results["passed"] = False
+                results["error"] = message
+                exc = GateFailure(message)
+                exc.results = results
+                raise exc
+
+            session = manager.active_session
+            capture = getattr(session, "audio_capture", None) if session else None
+            if capture is not None and hasattr(capture, "describe"):
+                description = capture.describe()
+                results["audioCapture"] = description
+                router = description.get("router") or {}
+            else:
+                description = None
+                router = {}
+            route_during = registry.snapshot(str(game.executable))
+            results["audioRoute"] = {
+                "before": _registry_snapshot_json(route_before),
+                "during": _registry_snapshot_json(route_during),
+            }
+            defaults_during = current_default_playback_ids()
+            results["audioDefaults"] = {
+                "before": {str(k): v for k, v in defaults_before.items()},
+                "during": {str(k): v for k, v in defaults_during.items()},
+            }
+            if hello_data.get("audio") is not True:
+                fail("HELLO did not report audio=true")
+            if audio_chunks == 0:
+                fail("no AUDIO packets arrived")
+            if audio_bad_chunks or audio_unaligned:
+                fail("malformed AUDIO packets arrived")
+            if audio_rms < args.min_audio_rms:
+                fail(
+                    f"audio was silent (rms={audio_rms:.6f}, threshold={args.min_audio_rms}, "
+                    f"capture={description})"
+                )
+            if capture is None or description is None:
+                fail("session has no audio capture to describe")
+            if not router.get("routed") and not router.get("fallbackEngaged"):
+                fail("per-app audio routing never accepted a game process")
+            if not route_during or not route_during.get("values"):
+                fail("game route was not persisted whilst streaming")
+            if defaults_before and defaults_during != defaults_before:
+                fail("default playback device changed without opt-in")
 
         results["clientArea"] = {"hwnd": hwnd, "width": client_width, "height": client_height}
         if client_width and client_height:
@@ -279,6 +426,21 @@ def run(args: argparse.Namespace) -> dict:
             raise GateFailure("game exited when the phone disconnected")
         if manager.active_session is not None:
             raise GateFailure("active session was not cleared after disconnect")
+        if args.audio:
+            defaults_after = current_default_playback_ids()
+            route_after = registry.snapshot(str(game.executable))
+            route_restored = _route_state(route_after) == _route_state(route_before)
+            results["audioAfterClose"] = {
+                "routeRestored": route_restored,
+                "routeBefore": _registry_snapshot_json(route_before),
+                "routeAfter": _registry_snapshot_json(route_after),
+                "defaultsRestored": defaults_after == defaults_before,
+                "defaults": {str(k): v for k, v in defaults_after.items()},
+            }
+            if not route_restored:
+                raise GateFailure("per-app audio route was not restored after session close")
+            if defaults_after != defaults_before:
+                raise GateFailure("default playback device was not restored after session close")
 
         # Reconnect, confirm the session attaches to the running game, then stop it.
         sock2 = socket.create_connection(("127.0.0.1", server.port), timeout=5)
@@ -298,6 +460,22 @@ def run(args: argparse.Namespace) -> dict:
         sock2.close()
         if not stopped:
             raise GateFailure("STOP_GAME did not stop the game")
+        if args.audio:
+            time.sleep(0.5)
+            route_final = registry.snapshot(str(game.executable))
+            defaults_final = current_default_playback_ids()
+            results["audioFinal"] = {
+                "routeRestored": _route_state(route_final) == _route_state(route_before),
+                "defaultsRestored": defaults_final == defaults_before,
+            }
+            if _route_state(route_final) != _route_state(route_before):
+                raise GateFailure("per-app audio route changed after the game stopped")
+            if defaults_final != defaults_before:
+                raise GateFailure("default playback device changed after the session ended")
+    except GateFailure as exc:
+        if exc.results is None:
+            exc.results = results
+        raise
     finally:
         server.stop()
         proc = catalog.running_process(game.id)
@@ -306,6 +484,28 @@ def run(args: argparse.Namespace) -> dict:
         time.sleep(0.3)
     results["passed"] = True
     return results
+
+
+def _registry_snapshot_json(snapshot):
+    if snapshot is None:
+        return None
+    return {
+        "subkey": snapshot.get("subkey"),
+        "ntPath": snapshot.get("nt_path"),
+        "values": {
+            key: list(value) if isinstance(value, tuple) else value
+            for key, value in (snapshot.get("values") or {}).items()
+        },
+    }
+
+
+def _route_state(snapshot):
+    if not snapshot:
+        return {}
+    return {
+        key: list(value) if isinstance(value, tuple) else value
+        for key, value in (snapshot.get("values") or {}).items()
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -318,17 +518,50 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--quality", type=int, default=70)
-    parser.add_argument("--audio", action="store_true", help="request audio in HELLO")
+    parser.add_argument("--audio", action="store_true", help="request and verify game audio")
+    parser.add_argument(
+        "--audio-seconds",
+        type=float,
+        default=3.0,
+        help="how long to collect AUDIO packets once the first one arrives",
+    )
+    parser.add_argument(
+        "--min-audio-rms",
+        type=float,
+        default=0.001,
+        help="minimum RMS (0..1 full scale) for captured game audio",
+    )
+    parser.add_argument(
+        "--audio-timeout",
+        type=float,
+        default=25.0,
+        help="how long to wait after streaming starts for the game to produce audible audio",
+    )
+    parser.add_argument(
+        "--log-level",
+        default="INFO",
+        help="bridge logging level on stderr (DEBUG, INFO, WARNING, ...)",
+    )
     parser.add_argument("--timeout", type=float, default=90.0)
     parser.add_argument("--frames", type=int, default=20)
     parser.add_argument("--save-frame", default="", help="write the first JPEG frame to this path")
     args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=getattr(logging, args.log_level.upper(), logging.INFO),
+        format="%(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+    logging.getLogger("comtypes").setLevel(logging.WARNING)
     try:
         results = run(args)
     except GateFailure as exc:
-        print(json.dumps({"passed": False, "error": str(exc)}, indent=2))
+        payload = exc.results if getattr(exc, "results", None) is not None else {
+            "passed": False,
+            "error": str(exc),
+        }
+        print(json.dumps(payload, indent=2, default=str))
         return 1
-    print(json.dumps(results, indent=2))
+    print(json.dumps(results, indent=2, default=str))
     return 0
 
 

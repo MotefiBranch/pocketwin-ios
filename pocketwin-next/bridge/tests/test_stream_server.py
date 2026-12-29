@@ -232,7 +232,7 @@ def test_audio_packets_reach_the_client_when_requested(server_env):
 
     server, manager, _, _ = server_env
     audio = FakeAudioCapture()
-    manager.audio_factory = lambda: audio
+    manager.audio_factory = lambda pid: audio
     sock = connect(server)
     try:
         sock.sendall(pack(MessageType.HELLO, hello_payload(audio=True)))
