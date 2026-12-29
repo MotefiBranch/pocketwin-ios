@@ -72,14 +72,18 @@ class InputTracker:
     """Tracks held keys/buttons and turns phone messages into InputEvents."""
 
     def __init__(self) -> None:
-        self._held_keys: set[int] = set()
+        # Multiple touch controls can hold the same key at once: a D-pad or
+        # joystick holding W plus a Shift+W chord (dash) also emitting W.
+        # Count holders so releasing the chord does not lift W while the
+        # direction control is still held.
+        self._key_counts: dict[int, int] = {}
         self._held_buttons: set[int] = set()
         self._cursor: tuple[float, float] = (0.5, 0.5)
         self._relative = False
 
     @property
     def held_keys(self) -> frozenset[int]:
-        return frozenset(self._held_keys)
+        return frozenset(self._key_counts)
 
     @property
     def held_buttons(self) -> frozenset[int]:
@@ -94,7 +98,7 @@ class InputTracker:
         return self._relative
 
     # ------------------------------------------------------------------ keys
-    def key_message(self, payload: dict[str, Any]) -> InputEvent:
+    def key_message(self, payload: dict[str, Any]) -> Optional[InputEvent]:
         vk = _as_int(payload.get("vk"), "vk")
         if not 1 <= vk <= 254:
             raise InputError("vk is out of range")
@@ -102,10 +106,14 @@ class InputTracker:
         if not isinstance(down, bool):
             raise InputError("down must be true or false")
         if down:
-            self._held_keys.add(vk)
-        else:
-            self._held_keys.discard(vk)
-        return InputEvent("key", vk=vk, down=down)
+            self._key_counts[vk] = self._key_counts.get(vk, 0) + 1
+            return InputEvent("key", vk=vk, down=True)
+        count = self._key_counts.get(vk, 0)
+        if count > 1:
+            self._key_counts[vk] = count - 1
+            return None
+        self._key_counts.pop(vk, None)
+        return InputEvent("key", vk=vk, down=False)
 
     # ---------------------------------------------------------------- mouse
     def mouse_message(self, payload: dict[str, Any]) -> InputEvent:
@@ -157,7 +165,7 @@ class InputTracker:
     def release_all(self) -> list[InputEvent]:
         """Return key-up / button-up events for everything still held."""
         events: list[InputEvent] = []
-        for vk in sorted(self._held_keys):
+        for vk in sorted(self._key_counts):
             events.append(InputEvent("key", vk=vk, down=False))
         x, y = self._cursor
         for button in sorted(self._held_buttons):
@@ -169,7 +177,7 @@ class InputTracker:
                 events.append(
                     InputEvent("button_absolute", x=x, y=y, button=button, down=False)
                 )
-        self._held_keys.clear()
+        self._key_counts.clear()
         self._held_buttons.clear()
         return events
 
@@ -199,7 +207,9 @@ class InputRouter:
         self.tracker = InputTracker()
 
     def handle_key(self, payload: dict[str, Any]) -> None:
-        dispatch(self.sink, self.tracker.key_message(payload))
+        event = self.tracker.key_message(payload)
+        if event is not None:
+            dispatch(self.sink, event)
 
     def handle_mouse(self, payload: dict[str, Any]) -> None:
         dispatch(self.sink, self.tracker.mouse_message(payload))

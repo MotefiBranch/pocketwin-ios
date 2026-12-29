@@ -36,6 +36,54 @@ def test_key_tracking_and_release_all():
     assert tracker.release_all() == []
 
 
+def test_duplicate_key_holds_are_reference_counted():
+    tracker = InputTracker()
+    # D-pad holds W, then a Shift+W dash chord also presses W.
+    assert tracker.key_message({"vk": 0x57, "down": True}).down is True
+    assert tracker.key_message({"vk": 0x10, "down": True}).down is True
+    assert tracker.key_message({"vk": 0x57, "down": True}).down is True
+    assert tracker.held_keys == {0x10, 0x57}
+
+    # Dash releases: Shift goes up, but W stays down for the D-pad.
+    assert tracker.key_message({"vk": 0x10, "down": False}).vk == 0x10
+    assert tracker.key_message({"vk": 0x57, "down": False}) is None
+    assert tracker.held_keys == {0x57}
+
+    # Lifting the D-pad now emits the real W key-up.
+    release = tracker.key_message({"vk": 0x57, "down": False})
+    assert (release.vk, release.down) == (0x57, False)
+    assert tracker.held_keys == frozenset()
+
+
+def test_router_suppresses_overlapping_key_release_until_last_holder():
+    sink = RecordingSink()
+    router = InputRouter(sink)
+    router.handle_key({"vk": 0x57, "down": True})
+    router.handle_key({"vk": 0x10, "down": True})
+    router.handle_key({"vk": 0x57, "down": True})
+    router.handle_key({"vk": 0x10, "down": False})
+    # The chord's W release must not reach the game while the direction holds W.
+    router.handle_key({"vk": 0x57, "down": False})
+    router.handle_key({"vk": 0x57, "down": False})
+    assert sink.calls == [
+        ("key", 0x57, True),
+        ("key", 0x10, True),
+        ("key", 0x57, True),
+        ("key", 0x10, False),
+        ("key", 0x57, False),
+    ]
+
+
+def test_release_all_clears_duplicate_key_holds_once():
+    tracker = InputTracker()
+    tracker.key_message({"vk": 0x57, "down": True})
+    tracker.key_message({"vk": 0x57, "down": True})
+    events = tracker.release_all()
+    assert [(e.vk, e.down) for e in events] == [(0x57, False)]
+    assert tracker.held_keys == frozenset()
+    assert tracker.release_all() == []
+
+
 @pytest.mark.parametrize(
     "payload",
     [

@@ -145,6 +145,38 @@ final class StreamAudioPlayer {
     }
 }
 
+/// Reference-counts held virtual keys across touch controls.
+///
+/// A D-pad/joystick can hold W while a Shift+W chord (dash) also presses and
+/// releases W. Releasing the chord must not send a key-up for W while the
+/// direction control still holds it.
+struct KeyHoldTracker {
+    private var counts: [UInt16: Int] = [:]
+
+    mutating func press(_ vk: UInt16) -> Bool {
+        if let count = counts[vk], count > 0 {
+            counts[vk] = count + 1
+            return false
+        }
+        counts[vk] = 1
+        return true
+    }
+
+    mutating func release(_ vk: UInt16) -> Bool {
+        guard let count = counts[vk] else { return true }
+        if count > 1 {
+            counts[vk] = count - 1
+            return false
+        }
+        counts.removeValue(forKey: vk)
+        return true
+    }
+
+    mutating func reset() {
+        counts.removeAll()
+    }
+}
+
 final class StreamSession: ObservableObject {
     @Published private(set) var state: StreamState = .idle
     @Published private(set) var image: UIImage?
@@ -175,6 +207,7 @@ final class StreamSession: ObservableObject {
     private var token = UUID()
     private var frameTimes: [TimeInterval] = []
     private var lastRequest: StartRequest?
+    private var heldKeys = KeyHoldTracker()
 
     var canSendInput: Bool {
         if case .streaming = state { return true }
@@ -326,6 +359,7 @@ final class StreamSession: ObservableObject {
         connectTimeout = nil
         connection?.cancel()
         connection = nil
+        heldKeys.reset()
         audio.stop()
         audioActive = false
         image = nil
@@ -346,6 +380,7 @@ final class StreamSession: ObservableObject {
         connectTimeout = nil
         connection?.cancel()
         connection = nil
+        heldKeys.reset()
         audio.stop()
         audioActive = false
         state = .stopped(message)
@@ -361,6 +396,7 @@ final class StreamSession: ObservableObject {
         connectTimeout = nil
         connection?.cancel()
         connection = nil
+        heldKeys.reset()
         audio.stop()
         audioActive = false
         state = .failed(message)
@@ -386,6 +422,7 @@ final class StreamSession: ObservableObject {
                         self.stop()
                     } else if self.state == .streaming || self.state == .waiting {
                         self.stopping = true
+                        self.heldKeys.reset()
                         self.state = .stopped("The PC closed the stream.")
                     } else {
                         self.fail("The PC closed the connection.")
@@ -491,6 +528,8 @@ final class StreamSession: ObservableObject {
     // MARK: - Input
 
     func sendKey(vk: UInt16, down: Bool) {
+        let shouldSend = down ? heldKeys.press(vk) : heldKeys.release(vk)
+        guard shouldSend else { return }
         sendJSON(.inputKey, ["vk": Int(vk), "down": down])
     }
 
@@ -517,6 +556,7 @@ final class StreamSession: ObservableObject {
     }
 
     func releaseAllInputs() {
+        heldKeys.reset()
         sendPacket(.releaseAll, Data("{}".utf8))
     }
 

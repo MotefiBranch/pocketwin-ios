@@ -412,6 +412,24 @@ final class PocketWinNextTests: XCTestCase {
         XCTAssertEqual(chunk.pcm, Data([1, 2, 3, 4]))
     }
 
+    func testKeyHoldTrackerKeepsOverlappingKeysHeldUntilLastRelease() {
+        var tracker = KeyHoldTracker()
+        // D-pad holds W; pressing Shift+W (dash) then releasing it must not
+        // release W while the D-pad still owns it.
+        XCTAssertTrue(tracker.press(VirtualKeys.w))
+        XCTAssertTrue(tracker.press(VirtualKeys.shift))
+        XCTAssertFalse(tracker.press(VirtualKeys.w))
+        XCTAssertTrue(tracker.release(VirtualKeys.shift))
+        XCTAssertFalse(tracker.release(VirtualKeys.w))
+        XCTAssertTrue(tracker.release(VirtualKeys.w))
+        XCTAssertTrue(tracker.release(VirtualKeys.w))
+
+        // A fresh press after all holders released is forwarded again.
+        XCTAssertTrue(tracker.press(VirtualKeys.w))
+        tracker.reset()
+        XCTAssertTrue(tracker.press(VirtualKeys.w))
+    }
+
     func testInputLockProtocolAndDefaultState() {
         XCTAssertEqual(PWG2MessageType.inputLock.rawValue, 0x33)
         let session = StreamSession()
