@@ -260,7 +260,7 @@ struct GameDetailView: View {
             usefulContent(metadata)
         } else if let metadata, metadata.isBlocked {
             blockedCard(metadata)
-        } else if metadata?.status == "unmatched" {
+        } else if let metadata, metadata.status == "unmatched" {
             unmatchedCard(metadata)
         } else if let detailError {
             errorCard(detailError)

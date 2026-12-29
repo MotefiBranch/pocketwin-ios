@@ -177,7 +177,7 @@ struct GameCard: View {
                     startPoint: .center,
                     endPoint: .bottom
                 )
-                if appSourceLabel {
+                if !appSourceLabel.isEmpty {
                     Text(appSourceLabel)
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.white.opacity(0.92))
