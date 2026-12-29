@@ -25,6 +25,26 @@ def test_packet_round_trip_over_socketpair():
         b.close()
 
 
+def test_pop_packet_handles_partial_and_coalesced_buffers():
+    first = p.pack(p.MessageType.PING, b"one")
+    second = p.pack(p.MessageType.RELEASE_ALL, b"")
+    buf = bytearray()
+    for byte in first:
+        buf.append(byte)
+        packet = p.pop_packet(buf)
+        if len(buf) == p.HEADER_SIZE - 1:
+            assert packet is None
+    assert packet == (p.MessageType.PING, b"one")
+    assert buf == bytearray()
+    buf.extend(first + second)
+    assert p.pop_packet(buf) == (p.MessageType.PING, b"one")
+    assert p.pop_packet(buf) == (p.MessageType.RELEASE_ALL, b"")
+    assert p.pop_packet(buf) is None
+    bad = bytearray(struct.pack("!4sBI", b"PWG1", 1, 0))
+    with pytest.raises(p.ProtocolError):
+        p.pop_packet(bad)
+
+
 def test_parse_header_rejects_bad_magic_and_oversized_length():
     with pytest.raises(p.ProtocolError):
         p.parse_header(struct.pack("!4sBI", b"PWG1", 1, 0))

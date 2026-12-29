@@ -11,6 +11,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import select
 import socket
 import threading
 import time
@@ -27,6 +28,7 @@ from .protocol import (
     encode_json,
     pack,
     parse_hello,
+    pop_packet,
     recv_packet,
 )
 from .session import SessionError, SessionManager, StreamClient
@@ -38,6 +40,10 @@ class OutboundSender:
     """Serialises packets to one client with bounded, lossy media queues."""
 
     AUDIO_QUEUE_LIMIT = 8
+    # A client that accepts no bytes at all for this long is considered gone.
+    # Brief Wi-Fi stalls (a few seconds) must not tear down the stream, and a
+    # socket timeout must never interrupt sendall halfway through a packet.
+    SEND_TIMEOUT = 10.0
 
     def __init__(self, sock: socket.socket) -> None:
         self._sock = sock
@@ -112,6 +118,41 @@ class OutboundSender:
         return self._dead
 
     # ------------------------------------------------------------------ loop
+    def _send_all(self, packet: bytes) -> None:
+        """Send every byte on a non-blocking socket without a partial timeout.
+
+        ``socket.sendall`` on a socket with a timeout can raise after sending
+        part of a packet, which corrupts the PWG2 framing. We instead keep a
+        per-packet deadline and feed the remainder as the OS accepts it, so
+        short phone stalls just apply backpressure without dropping the stream.
+        """
+        view = memoryview(packet)
+        deadline = time.monotonic() + self.SEND_TIMEOUT
+        while view:
+            with self._condition:
+                if self._stopping:
+                    raise ConnectionError("sender stopped")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("phone stopped reading")
+            try:
+                _, writable, _ = select.select(
+                    [], [self._sock], [], min(0.5, remaining)
+                )
+            except (OSError, ValueError) as exc:
+                raise ConnectionError(str(exc)) from exc
+            if not writable:
+                continue
+            try:
+                sent = self._sock.send(view)
+            except BlockingIOError:
+                continue
+            except InterruptedError:
+                continue
+            if sent <= 0:
+                raise ConnectionError("socket closed while sending")
+            view = view[sent:]
+
     def _run(self) -> None:
         try:
             while True:
@@ -140,8 +181,10 @@ class OutboundSender:
                         packet = self._audio.popleft()
                     else:  # pragma: no cover - defensive
                         continue
-                self._sock.sendall(packet)
-        except OSError:
+                self._send_all(packet)
+        except OSError as exc:
+            if not self._stopping:
+                log.info("Stream sender closed: %s", exc)
             with self._condition:
                 self._dead = True
                 self._stopping = True
@@ -281,6 +324,11 @@ class StreamServer:
                 self._reject(conn, "A valid pairing token is required.", "unauthorised")
                 return
 
+            # From here on the socket is shared by the non-blocking receiver
+            # loop and the OutboundSender thread. Never leave a socket timeout
+            # active: it would turn a short phone stall into a failed sendall
+            # that tears down the stream mid-packet.
+            conn.setblocking(False)
             sender = OutboundSender(conn)
             try:
                 session = self.manager.open(hello, ClientLink(sender))
@@ -307,20 +355,50 @@ class StreamServer:
                 ),
             )
 
-            conn.settimeout(self.POLL_INTERVAL)
-            while self._running and not session.closed and not sender.dead:
+            incoming = bytearray()
+            stop_reading = False
+            while (
+                self._running
+                and not session.closed
+                and not sender.dead
+                and not stop_reading
+            ):
                 try:
-                    msg_type, payload = recv_packet(conn)
-                except socket.timeout:
+                    readable, _, _ = select.select(
+                        [conn], [], [], self.POLL_INTERVAL
+                    )
+                except (OSError, ValueError):
+                    break
+                if not readable:
                     continue
-                except (ConnectionError, OSError):
-                    break
-                except ProtocolError as exc:
-                    sender.send_error(str(exc), "bad_packet")
-                    break
-                self._handle_packet(session, sender, msg_type, payload)
-                if msg_type == MessageType.STOP_GAME:
-                    break
+                while True:
+                    try:
+                        chunk = conn.recv(65536)
+                    except BlockingIOError:
+                        break
+                    except InterruptedError:
+                        continue
+                    except (ConnectionError, OSError):
+                        stop_reading = True
+                        break
+                    if not chunk:
+                        stop_reading = True
+                        break
+                    incoming.extend(chunk)
+                while not stop_reading:
+                    try:
+                        packet = pop_packet(incoming)
+                    except ProtocolError as exc:
+                        sender.send_error(str(exc), "bad_packet")
+                        stop_reading = True
+                        break
+                    if packet is None:
+                        break
+                    msg_type, payload = packet
+                    self._handle_packet(session, sender, msg_type, payload)
+                    if msg_type == MessageType.STOP_GAME:
+                        stop_reading = True
+                        break
         except Exception:
             log.exception("Stream client handler failed")
         finally:

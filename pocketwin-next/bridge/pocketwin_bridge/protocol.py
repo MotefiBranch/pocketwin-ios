@@ -193,6 +193,24 @@ def decode_audio(payload: bytes) -> AudioChunk:
     return AudioChunk(sample_rate, channels, payload[AUDIO_HEADER_SIZE:])
 
 
+def pop_packet(buffer: bytearray) -> Optional[tuple[int, bytes]]:
+    """Remove and return one complete packet from a non-blocking read buffer.
+
+    Returns None when the buffer does not yet hold a full header/payload and
+    raises ProtocolError as soon as enough bytes exist to know the header is
+    invalid (instead of waiting for a payload that will never make sense).
+    """
+    if len(buffer) < HEADER_SIZE:
+        return None
+    msg_type, length = parse_header(bytes(buffer[:HEADER_SIZE]))
+    total = HEADER_SIZE + length
+    if len(buffer) < total:
+        return None
+    payload = bytes(buffer[HEADER_SIZE:total])
+    del buffer[:total]
+    return msg_type, payload
+
+
 def recv_exact(sock: socket.socket, count: int) -> bytes:
     chunks = bytearray()
     while len(chunks) < count:

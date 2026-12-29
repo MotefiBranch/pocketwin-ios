@@ -12,10 +12,11 @@ from pocketwin_bridge.protocol import (
     decode_json,
     encode_json,
     pack,
+    pop_packet,
     recv_packet,
 )
 from pocketwin_bridge.session import SessionManager
-from pocketwin_bridge.stream_server import StreamServer
+from pocketwin_bridge.stream_server import OutboundSender, StreamServer
 
 from stream_fakes import FakeBackend, FakeCatalog, wait_until
 
@@ -201,6 +202,44 @@ def test_valid_handshake_streams_frames_routes_input_and_releases_on_disconnect(
     assert backend.closed is True
     assert backend.unbinds == 1
     assert catalog.proc.alive is True
+
+
+def test_outbound_sender_survives_a_temporary_reader_stall():
+    left, right = socket.socketpair()
+    left.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    right.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    left.setblocking(False)
+    sender = OutboundSender(left)
+    payload = b"x" * (256 * 1024)
+    try:
+        sender.offer_frame(payload)
+        # The peer does not read while the frame backs up in the kernel.
+        time.sleep(0.6)
+        assert sender.dead is False
+        sender.finish()
+        right.settimeout(2.0)
+        received = bytearray()
+        packet = None
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                chunk = right.recv(65536)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            received.extend(chunk)
+            packet = pop_packet(received)
+            if packet is not None:
+                break
+        sender.wait_closed(timeout=3.0)
+        assert sender.dead is False
+        msg_type, body = packet
+        assert msg_type == MessageType.FRAME
+        assert body == payload
+    finally:
+        left.close()
+        right.close()
 
 
 def test_input_lock_requires_a_boolean(server_env):
