@@ -8,6 +8,7 @@ enum BridgeEndpoint {
         guard !value.isEmpty else { return nil }
         let lower = value.lowercased()
         if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
+            if value.contains("://") { return nil }
             value = "http://" + value
         }
         while value.hasSuffix("/") {
