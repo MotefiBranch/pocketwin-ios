@@ -14,7 +14,10 @@ client, and verifies:
 * reconnecting and sending STOP_GAME stops the process;
 * with ``--audio``: AUDIO chunks arrive aligned and non-silent in the game's
   native format from the virtual cable, per-app routing reached the game,
-  and both the route and default playback devices are restored on close.
+  and both the route and default playback devices are restored on close;
+* with ``--hide-on-pc``: the game window is layered to alpha 1 while streaming
+  (not visible on the PC desktop) yet still streams live frames and remains
+  hit-testable, and its original window style is restored on disconnect.
 
 Usage (from ``pocketwin-next/bridge``)::
 
@@ -86,6 +89,41 @@ def _clip_cursor() -> tuple[int, int, int, int]:
     rect = _RECT()
     ctypes.windll.user32.GetClipCursor(ctypes.byref(rect))
     return rect.left, rect.top, rect.right, rect.bottom
+
+
+_GATE_USER32 = ctypes.WinDLL("user32", use_last_error=True)
+_GATE_USER32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_GATE_USER32.GetWindowLongW.restype = ctypes.c_long
+_GATE_USER32.GetLayeredWindowAttributes.argtypes = [
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_uint),
+    ctypes.POINTER(ctypes.c_ubyte),
+    ctypes.POINTER(ctypes.c_uint),
+]
+_GATE_USER32.GetLayeredWindowAttributes.restype = ctypes.c_bool
+_GATE_USER32.WindowFromPoint.argtypes = [_POINT]
+_GATE_USER32.WindowFromPoint.restype = ctypes.c_void_p
+
+
+def _window_hide_state(hwnd: int, sample_point: tuple[int, int] | None = None) -> dict:
+    style = int(_GATE_USER32.GetWindowLongW(hwnd, -20))
+    key = ctypes.c_uint()
+    alpha = ctypes.c_ubyte()
+    flags = ctypes.c_uint()
+    ok = _GATE_USER32.GetLayeredWindowAttributes(
+        hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)
+    )
+    state = {
+        "hwnd": hwnd,
+        "exStyle": style,
+        "layered": bool(style & 0x80000),
+        "alpha": int(alpha.value) if ok else None,
+        "alphaFlags": int(flags.value) if ok else None,
+    }
+    if sample_point is not None:
+        hit = _GATE_USER32.WindowFromPoint(_POINT(sample_point[0], sample_point[1]))
+        state["hitTestHwnd"] = int(hit) if hit else 0
+    return state
 
 
 def _client_rect(hwnd: int) -> tuple[int, int, int, int]:
@@ -178,7 +216,11 @@ def run(args: argparse.Namespace) -> dict:
     defaults_before = current_default_playback_ids() if args.audio else {}
     manager = SessionManager(
         catalog=catalog,
-        backend_factory=create_backend,
+        backend_factory=(
+            (lambda: create_backend(hide_on_pc=True))
+            if args.hide_on_pc
+            else create_backend
+        ),
         audio_factory=audio_factory,
     )
     token = "gate-token"
@@ -249,12 +291,15 @@ def run(args: argparse.Namespace) -> dict:
                 if first_frame is None:
                     frame = decode_frame(payload)
                     image = Image.open(io.BytesIO(frame.jpeg))
+                    luma = image.convert("L").resize((32, 32))
+                    luma_pixels = list(luma.getdata())
                     first_frame = {
                         "width": frame.width,
                         "height": frame.height,
                         "jpegBytes": len(frame.jpeg),
                         "decodedSize": list(image.size),
                         "captureMs": round(frame.capture_ms, 2),
+                        "meanLuma": round(sum(luma_pixels) / max(1, len(luma_pixels)), 2),
                     }
                     if args.save_frame:
                         Path(args.save_frame).write_bytes(frame.jpeg)
@@ -389,6 +434,20 @@ def run(args: argparse.Namespace) -> dict:
                 fail("default playback device changed without opt-in")
 
         results["clientArea"] = {"hwnd": hwnd, "width": client_width, "height": client_height}
+        if args.hide_on_pc:
+            left, top, right, bottom = _client_rect(hwnd)
+            hide_state = _window_hide_state(
+                hwnd, sample_point=((left + right) // 2, (top + bottom) // 2)
+            )
+            results["hiddenOnPcDuringStream"] = hide_state
+            if not hide_state["layered"] or hide_state["alpha"] != 1:
+                raise GateFailure(f"game window was not hidden on the PC desktop: {hide_state}")
+            if hide_state.get("hitTestHwnd") != hwnd:
+                raise GateFailure(
+                    f"hidden game window stopped being hit-testable: {hide_state}"
+                )
+            if (first_frame or {}).get("meanLuma", 0) < 1.0:
+                raise GateFailure("captured frame from the hidden window was black")
         if client_width and client_height:
             if abs(first_frame["width"] - client_width) > 2 or abs(first_frame["height"] - client_height) > 2:
                 # Frames are scaled down only when the client is larger than the requested envelope.
@@ -426,6 +485,11 @@ def run(args: argparse.Namespace) -> dict:
             raise GateFailure("game exited when the phone disconnected")
         if manager.active_session is not None:
             raise GateFailure("active session was not cleared after disconnect")
+        if args.hide_on_pc:
+            restored = _window_hide_state(hwnd)
+            results["hiddenOnPcRestored"] = restored
+            if restored["layered"]:
+                raise GateFailure(f"game window style was not restored on disconnect: {restored}")
         if args.audio:
             defaults_after = current_default_playback_ids()
             route_after = registry.snapshot(str(game.executable))
@@ -522,6 +586,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--quality", type=int, default=70)
     parser.add_argument("--audio", action="store_true", help="request and verify game audio")
+    parser.add_argument(
+        "--hide-on-pc",
+        action="store_true",
+        help="hide the game window on the PC desktop while streaming and verify restore",
+    )
     parser.add_argument(
         "--audio-seconds",
         type=float,

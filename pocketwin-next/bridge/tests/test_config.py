@@ -69,3 +69,13 @@ def test_example_config_is_valid_json_and_has_expected_shape():
     assert raw["apiPort"] == 9780
     for key in ("requestIntervalSeconds", "metadataTtlSeconds", "maxGalleryImages"):
         assert key in raw
+    assert raw["hideGameOnPc"] is True
+
+
+def test_hide_game_on_pc_defaults_on_and_parses(tmp_path):
+    assert BridgeConfig().hide_game_on_pc is True
+
+    config_file = tmp_path / "bridge.json"
+    config_file.write_text(json.dumps({"hideGameOnPc": False}), encoding="utf-8")
+    config = BridgeConfig.from_file(config_file)
+    assert config.hide_game_on_pc is False

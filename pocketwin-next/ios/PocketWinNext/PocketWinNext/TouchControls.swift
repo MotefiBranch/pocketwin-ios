@@ -345,7 +345,7 @@ final class DirectionalControlUIView: UIView {
     /// Maps the finger's position anywhere inside the control to up/left/down/right
     /// keys. Movement is tracked across the whole widget so a finger can slide
     /// from W to A to S to D without lifting.
-    static func directions(for point: CGPoint, in bounds: CGRect, deadzone: Double) -> Set<Int> {
+    static func directions(for point: CGPoint, bounds: CGRect, deadzone: Double) -> Set<Int> {
         guard bounds.width > 0, bounds.height > 0 else { return [] }
         let rawX = Double((point.x - bounds.midX) / (bounds.width / 2))
         let rawY = Double((point.y - bounds.midY) / (bounds.height / 2))
@@ -371,7 +371,7 @@ final class DirectionalControlUIView: UIView {
         let nx = max(-1, min(1, Double((point.x - bounds.midX) / halfWidth)))
         let ny = max(-1, min(1, Double((point.y - bounds.midY) / halfHeight)))
         let deadzone = style == .joystick ? 0.22 : 0.12
-        apply(Self.directions(for: point, in: bounds, deadzone: deadzone))
+        apply(Self.directions(for: point, bounds: bounds, deadzone: deadzone))
 
         if style == .joystick {
             var vector = CGPoint(x: nx, y: ny)

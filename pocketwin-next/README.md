@@ -25,7 +25,8 @@ and run independently.
 | PWG2 game stream: launch-by-ID session, client-area capture, phone stream screen, pause/stop | Backend smoke-tested on Windows with *Post Nut Calamity* (1280×720, 30 fps, disconnect keeps game, Stop Game stops it); real-phone test pending |
 | Phone input: pointer, click, wheel, look mode, keyboard text, release on every exit path | Done in code and accepted by a live Windows session; physical PC mouse/keyboard + phone-IPC gate test pending |
 | Audio: per-game process-tree routing to a virtual cable, native-format WASAPI capture, PWG2 PCM chunks, bounded phone jitter buffer (max 350 ms lead) | Verified on Windows with *Post Nut Calamity* via `windows_gate.py --audio` (44.1 kHz stereo, route and defaults restored); real-phone test pending |
-| Custom touch layouts: per-game profiles stored separately from the library, key/chord/mouse/wheel/D-pad/trackpad widgets, live layout editor with move/resize/opacity/undo/presets/export/import, and a *Post Nut Calamity* preset | Implemented; simulator/device test pending |
+| Custom touch layouts: per-game profiles stored separately from the library, key/chord/mouse/wheel/D-pad/joystick/trackpad widgets, live layout editor with move/resize/opacity/undo/presets/export/import, and a *Post Nut Calamity* preset | Implemented; simulator/device test pending |
+| Hide the game on the PC while streaming: layered alpha-1 window + `PrintWindow` capture, restored on disconnect/close | Verified on Windows with *Post Nut Calamity* via `windows_gate.py --hide-on-pc` (streaming frames live, invisible on desktop, hit-testable, style restored); real-phone test pending |
 
 The iOS target contains no QEMU, CocoaSpice, JIT/StikDebug, base image, or
 WebDAV code. It only knows the PocketWin Next bridge API.
@@ -51,7 +52,7 @@ pocketwin-next/
 │   │   ├── windows_backend.py  # Windows window discovery, mss capture, SendInput
 │   │   ├── status.py           # Launch/waiting status frames
 │   │   └── main.py             # `serve`, `login-f95`, `import-cookies`, `list`, `refresh`
-│   ├── tests/                  # 129 fixture-backed tests
+│   ├── tests/                  # 130 fixture-backed tests
 │   ├── bridge.example.json
 │   ├── start_bridge.bat
 │   └── requirements.txt
@@ -284,11 +285,14 @@ The real Windows gate smoke test is run manually with a live game:
 cd pocketwin-next\bridge
 python tools\windows_gate.py --game "Post Nut Calamity"
 python tools\windows_gate.py --game "Post Nut Calamity" --audio
+python tools\windows_gate.py --game "Post Nut Calamity" --hide-on-pc
 ```
 
 It launches through the real catalog/session path, waits for the game window,
 checks status/frame delivery at the game's actual client size, injects pointer,
-click, key, wheel and release-all packets, disconnects and confirms the game
+click, key, wheel and release-all packets, with `--hide-on-pc` verifies the
+layered hidden window stays live/hit-testable and is restored on disconnect,
+then disconnects and confirms the game
 keeps running for PC play, then reconnects and stops it with `STOP_GAME`.
 
 With `--audio` it also verifies HELLO advertises `audio: true`, AUDIO chunks
@@ -321,6 +325,15 @@ Windows audio implementation notes:
   old values back to the original key and deletes the duplicate.
 - The default playback device is never changed unless `audioAllowDefaultSwap`
   is explicitly enabled; when enabled it is restored on session close.
+- `hideGameOnPc` (default `true`) hides the game window from the PC desktop
+  while a phone is watching. The bridge adds `WS_EX_LAYERED` with alpha 1/255
+  and captures the window with `PrintWindow(PW_RENDERFULLCONTENT)` instead of
+  Desktop Duplication (`mss`); the game keeps rendering and remains
+  hit-testable, so physical PC mouse/keyboard and the shared cursor still work
+  over it. The original window style is restored on disconnect, Stop Game,
+  session close and bridge shutdown. Windows that are already layered are
+  left untouched (and stay visible) to avoid corrupting overlay/mod styles.
+  Set `"hideGameOnPc": false` in `bridge.json` to always show the game on PC.
 
 First passing run on this Windows build (Post Nut Calamity, Unity):
 

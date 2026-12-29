@@ -3,8 +3,11 @@
 Design notes
 ------------
 * Capture reads the game window's client area with Desktop Duplication via
-  ``mss``. The game stays a normal visible foreground window; nothing is
-  cloaked, moved or resized.
+  ``mss``. By default the game stays a normal visible foreground window; with
+  ``hide_on_pc=True`` a bound game window is layered to alpha 1 and captured
+  with ``PrintWindow(PW_RENDERFULLCONTENT)`` instead, so it is invisible on the
+  PC desktop while still rendering and still hit-testable for the shared
+  pointer. The original window style is restored on unbind/close.
 * The pointer is the real shared system cursor. Phone moves are clamped to
   the game client area and sent as absolute virtual-desktop coordinates, so
   the PC mouse and phone touch drive the same cursor.
@@ -109,6 +112,51 @@ if _IS_WINDOWS:
     _ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     _user32.EnumWindows.argtypes = [_ENUM_WINDOWS_PROC, wintypes.LPARAM]
     _user32.EnumWindows.restype = wintypes.BOOL
+    _user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+    _user32.SetWindowLongW.restype = wintypes.LONG
+    _user32.SetLayeredWindowAttributes.argtypes = [
+        wintypes.HWND, wintypes.DWORD, wintypes.BYTE, wintypes.DWORD,
+    ]
+    _user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+    _user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    _user32.PrintWindow.restype = wintypes.BOOL
+    _user32.GetDC.argtypes = [wintypes.HWND]
+    _user32.GetDC.restype = wintypes.HDC
+    _user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    _user32.ReleaseDC.restype = ctypes.c_int
+    _gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    _gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    _gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    _gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    _gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    _gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    _gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    _gdi32.DeleteObject.restype = wintypes.BOOL
+    _gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    _gdi32.DeleteDC.restype = wintypes.BOOL
+    _gdi32.GetDIBits.argtypes = [
+        wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+    ]
+    _gdi32.GetDIBits.restype = ctypes.c_int
+
+    class _BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [
+            ("biSize", wintypes.DWORD),
+            ("biWidth", wintypes.LONG),
+            ("biHeight", wintypes.LONG),
+            ("biPlanes", wintypes.WORD),
+            ("biBitCount", wintypes.WORD),
+            ("biCompression", wintypes.DWORD),
+            ("biSizeImage", wintypes.DWORD),
+            ("biXPelsPerMeter", wintypes.LONG),
+            ("biYPelsPerMeter", wintypes.LONG),
+            ("biClrUsed", wintypes.DWORD),
+            ("biClrImportant", wintypes.DWORD),
+        ]
+
+    class _BITMAPINFO(ctypes.Structure):
+        _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -134,6 +182,9 @@ SM_CYVIRTUALSCREEN = 79
 
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_LAYERED = 0x00080000
+LWA_ALPHA = 0x00000002
+PW_RENDERFULLCONTENT = 0x00000002
 GW_OWNER = 4
 
 _EXTENDED_KEYS = {
@@ -286,12 +337,17 @@ class _WindowsInputSink:
 class WindowsBackend:
     backend_name = "windows-mss"
 
-    def __init__(self) -> None:
+    def __init__(self, hide_on_pc: bool = False) -> None:
         if not _IS_WINDOWS:
             raise RuntimeError("WindowsBackend is only available on Windows")
         self._sink = _WindowsInputSink(self)
         self._lock = threading.RLock()
         self._bound_hwnd: Optional[int] = None
+        self._hide_on_pc = bool(hide_on_pc)
+        # hwnd -> original GWL_EXSTYLE. Only windows whose style the bridge
+        # changed are recorded, so restore always puts the game back exactly as
+        # it was found.
+        self._hidden_windows: dict[int, int] = {}
         self._sct = None
         try:
             # Per-monitor DPI aware so client rectangles match physical pixels.
@@ -303,8 +359,49 @@ class WindowsBackend:
     def bound_hwnd(self) -> Optional[int]:
         return self._bound_hwnd
 
+    @property
+    def hide_on_pc(self) -> bool:
+        return self._hide_on_pc
+
     def input_sink(self):
         return self._sink
+
+    # ------------------------------------------------------- hidden on desktop
+    def _hide_window(self, hwnd: int) -> bool:
+        """Make a game window invisible on the PC desktop without stopping it.
+
+        Setting WS_EX_LAYERED and an alpha of 1/255 leaves the swap chain
+        rendering and the window hit-testable (so the shared PC cursor and
+        physical hardware mouse still work when moved over where the game is),
+        while Desktop Duplication sees only the desktop underneath. Capture
+        while hidden uses PrintWindow(PW_RENDERFULLCONTENT) instead of mss.
+        """
+        if hwnd in self._hidden_windows:
+            return True
+        ex_style = int(_user32.GetWindowLongW(hwnd, GWL_EXSTYLE))
+        if ex_style & WS_EX_LAYERED:
+            # Already layered (custom transparency or another tool's overlay):
+            # leave its style alone rather than risk corrupting it.
+            return False
+        updated = int(_user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_LAYERED))
+        if not updated and not (ex_style | WS_EX_LAYERED):
+            return False
+        if not _user32.SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA):
+            # Best effort roll back if the layered attributes could not be set.
+            _user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style)
+            return False
+        self._hidden_windows[hwnd] = ex_style
+        return True
+
+    def _restore_window(self, hwnd: int) -> None:
+        ex_style = self._hidden_windows.pop(hwnd, None)
+        if ex_style is None:
+            return
+        try:
+            if _user32.IsWindow(hwnd):
+                _user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style)
+        except Exception:
+            log.debug("Could not restore window style", exc_info=True)
 
     # ------------------------------------------------------------------ window
     def find_window(self, pid: int) -> Optional[WindowInfo]:
@@ -360,10 +457,16 @@ class WindowsBackend:
 
     def bind(self, window: Optional[WindowInfo]) -> None:
         with self._lock:
+            if self._bound_hwnd and (window is None or window.hwnd != self._bound_hwnd):
+                self._restore_window(self._bound_hwnd)
             self._bound_hwnd = window.hwnd if window is not None else None
+            if window is not None and self._hide_on_pc:
+                self._hide_window(window.hwnd)
 
     def unbind(self) -> None:
         with self._lock:
+            if self._bound_hwnd:
+                self._restore_window(self._bound_hwnd)
             self._bound_hwnd = None
 
     # ----------------------------------------------------------------- capture
@@ -373,6 +476,47 @@ class WindowsBackend:
 
             self._sct = mss.mss()
         return self._sct
+
+    def _capture_window_image(self, hwnd: int, width: int, height: int):
+        """Grab the client area via PrintWindow into a PIL RGB image."""
+        from PIL import Image
+
+        screen_dc = _user32.GetDC(0)
+        if not screen_dc:
+            return None
+        hdc = None
+        bitmap = None
+        old = None
+        try:
+            hdc = _gdi32.CreateCompatibleDC(screen_dc)
+            if not hdc:
+                return None
+            bitmap = _gdi32.CreateCompatibleBitmap(screen_dc, width, height)
+            if not bitmap:
+                return None
+            old = _gdi32.SelectObject(hdc, bitmap)
+            if not _user32.PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT):
+                return None
+            info = _BITMAPINFO()
+            info.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+            info.bmiHeader.biWidth = width
+            info.bmiHeader.biHeight = -height  # top-down DIB
+            info.bmiHeader.biPlanes = 1
+            info.bmiHeader.biBitCount = 32
+            info.bmiHeader.biCompression = 0  # BI_RGB
+            buf = ctypes.create_string_buffer(width * height * 4)
+            lines = _gdi32.GetDIBits(hdc, bitmap, 0, height, buf, ctypes.byref(info), 0)
+            if lines != height:
+                return None
+            return Image.frombuffer("RGBA", (width, height), buf.raw, "raw", "BGRA", 0, 1).convert("RGB")
+        finally:
+            if hdc and old:
+                _gdi32.SelectObject(hdc, old)
+            if bitmap:
+                _gdi32.DeleteObject(bitmap)
+            if hdc:
+                _gdi32.DeleteDC(hdc)
+            _user32.ReleaseDC(0, screen_dc)
 
     def capture(
         self, window: WindowInfo, target_width: int, target_height: int, quality: int
@@ -390,23 +534,34 @@ class WindowsBackend:
             return None
         started = time.perf_counter()
         with self._lock:
+            hidden = hwnd in self._hidden_windows
             try:
-                grabber = self._ensure_grabber()
-                shot = grabber.grab(
-                    {
-                        "left": origin[0],
-                        "top": origin[1],
-                        "width": width,
-                        "height": height,
-                    }
-                )
+                if hidden:
+                    # Desktop Duplication only sees the desktop when the game
+                    # window is hidden with layered alpha; PrintWindow still
+                    # reads the live swap chain from the hidden window.
+                    image = self._capture_window_image(hwnd, width, height)
+                    if image is None:
+                        return None
+                else:
+                    grabber = self._ensure_grabber()
+                    shot = grabber.grab(
+                        {
+                            "left": origin[0],
+                            "top": origin[1],
+                            "width": width,
+                            "height": height,
+                        }
+                    )
+                    from PIL import Image
+
+                    image = Image.frombytes("RGB", shot.size, shot.rgb)
             except Exception:
                 log.debug("Screen grab failed", exc_info=True)
                 return None
             try:
                 from PIL import Image
 
-                image = Image.frombytes("RGB", shot.size, shot.rgb)
                 scale = min(target_width / width, target_height / height, 1.0)
                 if scale < 1.0:
                     out_w = max(2, int(round(width * scale)))
@@ -440,6 +595,10 @@ class WindowsBackend:
 
     def close(self) -> None:
         with self._lock:
+            if self._bound_hwnd:
+                self._restore_window(self._bound_hwnd)
+            for hwnd in list(self._hidden_windows):
+                self._restore_window(hwnd)
             self._bound_hwnd = None
             if self._sct is not None:
                 try:
@@ -503,7 +662,7 @@ class UnavailableBackend:
         return self._sink
 
 
-def create_backend():
+def create_backend(hide_on_pc: bool = False):
     if _IS_WINDOWS:
-        return WindowsBackend()
+        return WindowsBackend(hide_on_pc=hide_on_pc)
     return UnavailableBackend()

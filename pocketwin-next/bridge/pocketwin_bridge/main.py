@@ -143,7 +143,7 @@ def build_stack(config: BridgeConfig, token: Optional[str] = None) -> Stack:
         lewdcorner=lc_source,
         sessions=SessionManager(
             catalog=catalog,
-            backend_factory=create_backend,
+            backend_factory=lambda: create_backend(hide_on_pc=config.hide_game_on_pc),
             audio_factory=create_audio_factory(config),
         ),
         token=pairing_token,

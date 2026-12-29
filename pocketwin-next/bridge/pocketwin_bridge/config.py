@@ -42,6 +42,7 @@ class BridgeConfig:
     f95_base_url: str = "https://f95zone.to"
     lewdcorner_base_url: str = "https://lewdcorner.com"
     audio_enabled: bool = True
+    hide_game_on_pc: bool = True
     audio_capture_device: str = "CABLE-B Output"
     audio_playback_device: str = "CABLE-B Input"
     audio_allow_default_swap: bool = False
@@ -115,6 +116,7 @@ class BridgeConfig:
             "f95BaseUrl": "f95_base_url",
             "lewdcornerBaseUrl": "lewdcorner_base_url",
             "audioEnabled": "audio_enabled",
+            "hideGameOnPc": "hide_game_on_pc",
             "audioCaptureDevice": "audio_capture_device",
             "audioPlaybackDevice": "audio_playback_device",
             "audioAllowDefaultSwap": "audio_allow_default_swap",

@@ -12,6 +12,7 @@
   "f95BaseUrl": "https://f95zone.to",
   "lewdcornerBaseUrl": "https://lewdcorner.com",
   "audioEnabled": true,
+  "hideGameOnPc": true,
   "audioCaptureDevice": "CABLE-B Output",
   "audioPlaybackDevice": "CABLE-B Input",
   "audioAllowDefaultSwap": false,
