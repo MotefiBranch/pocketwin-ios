@@ -53,6 +53,28 @@ enum PWG2 {
     }
 }
 
+enum PWG2DrainResult: Equatable {
+    case needMore
+    case invalid
+    case message(type: UInt8, payload: Data)
+}
+
+extension PWG2 {
+    /// Extracts one complete message from the front of `buffer`, leaving the
+    /// remainder as a zero-based `Data` value. Always slicing relative to the
+    /// buffer's own indices avoids out-of-bounds traps after `removeFirst`.
+    static func drainOne(from buffer: inout Data) -> PWG2DrainResult {
+        guard buffer.count >= headerSize else { return .needMore }
+        let header = Data(buffer.prefix(headerSize))
+        guard let decoded = decodeHeader(header) else { return .invalid }
+        let total = headerSize + decoded.length
+        guard buffer.count >= total else { return .needMore }
+        let payload = Data(buffer.dropFirst(headerSize).prefix(decoded.length))
+        buffer = Data(buffer.dropFirst(total))
+        return .message(type: decoded.type, payload: payload)
+    }
+}
+
 struct PWG2Frame {
     let timestampMs: UInt32
     let captureMs: Float
@@ -69,7 +91,7 @@ struct PWG2Frame {
         let width = Int((UInt16(header[8]) << 8) | UInt16(header[9]))
         let height = Int((UInt16(header[10]) << 8) | UInt16(header[11]))
         guard width > 0, height > 0 else { return nil }
-        let jpeg = payload.subdata(in: PWG2.frameHeaderSize..<payload.count)
+        let jpeg = Data(payload.dropFirst(PWG2.frameHeaderSize))
         guard jpeg.count > 4, jpeg[jpeg.startIndex] == 0xFF, jpeg[jpeg.startIndex + 1] == 0xD8 else { return nil }
         self.timestampMs = timestamp
         self.captureMs = Float(bitPattern: captureBits)
@@ -91,7 +113,7 @@ struct PWG2AudioChunk {
         let rate = (Int(header[0]) << 24) | (Int(header[1]) << 16) | (Int(header[2]) << 8) | Int(header[3])
         let channels = Int((UInt16(header[4]) << 8) | UInt16(header[5]))
         guard rate >= 8000, rate <= 192000, channels >= 1, channels <= 2 else { return nil }
-        let pcm = payload.subdata(in: PWG2.audioHeaderSize..<payload.count)
+        let pcm = Data(payload.dropFirst(PWG2.audioHeaderSize))
         guard !pcm.isEmpty else { return nil }
         self.sampleRate = rate
         self.channels = channels

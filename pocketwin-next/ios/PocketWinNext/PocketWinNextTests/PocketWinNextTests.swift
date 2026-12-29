@@ -273,4 +273,87 @@ final class PocketWinNextTests: XCTestCase {
         XCTAssertEqual(editor.profile.name, "Standard")
         XCTAssertFalse(editor.canUndo)
     }
+
+    func testDrainOneHandlesCoalescedAndPartialPackets() {
+        let status = PWG2.encode(type: .status, payload: Data("{\"state\":\"streaming\"}".utf8))
+        let input = PWG2.encode(type: .inputKey, payload: Data("{\"vk\":87}".utf8))
+        let audio = PWG2.encode(type: .audio, payload: Data([0, 0, 0xAC, 0x44, 0, 1, 1, 2]))
+        let splitIndex = audio.count - 3
+
+        var buffer = Data()
+        buffer.append(status)
+        buffer.append(input)
+        buffer.append(audio.prefix(splitIndex))
+        XCTAssertEqual(buffer.startIndex, 0)
+
+        let firstResult = PWG2.drainOne(from: &buffer)
+        XCTAssertEqual(firstResult, .message(type: PWG2MessageType.status.rawValue, payload: Data("{\"state\":\"streaming\"}".utf8)))
+        XCTAssertEqual(buffer.startIndex, 0)
+        let secondResult = PWG2.drainOne(from: &buffer)
+        XCTAssertEqual(secondResult, .message(type: PWG2MessageType.inputKey.rawValue, payload: Data("{\"vk\":87}".utf8)))
+        let partialResult = PWG2.drainOne(from: &buffer)
+        XCTAssertEqual(partialResult, .needMore)
+        XCTAssertEqual(buffer.count, splitIndex)
+        XCTAssertEqual(buffer.startIndex, 0)
+
+        buffer.append(audio.suffix(3))
+        let chunkPayload = Data([0, 0, 0xAC, 0x44, 0, 1, 1, 2])
+        let audioResult = PWG2.drainOne(from: &buffer)
+        XCTAssertEqual(audioResult, .message(type: PWG2MessageType.audio.rawValue, payload: chunkPayload))
+        XCTAssertTrue(buffer.isEmpty)
+        let emptyResult = PWG2.drainOne(from: &buffer)
+        XCTAssertEqual(emptyResult, .needMore)
+
+        buffer.append(contentsOf: [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
+        let invalidResult = PWG2.drainOne(from: &buffer)
+        XCTAssertEqual(invalidResult, .invalid)
+    }
+
+    func testDrainOneSurvivesRepeatedRemovalAndKeepsOrder() {
+        let first = PWG2.encode(type: .ping, payload: Data("a".utf8))
+        let second = PWG2.encode(type: .pong, payload: Data("bb".utf8))
+        let last = PWG2.encode(type: .inputMouse, payload: Data("{}".utf8))
+        var buffer = Data()
+        buffer.append(first)
+        buffer.append(second)
+        buffer.append(last)
+        var types: [UInt8] = []
+        var payloads: [Data] = []
+        drainLoop: while buffer.count >= PWG2.headerSize {
+            let result = PWG2.drainOne(from: &buffer)
+            switch result {
+            case .needMore:
+                break drainLoop
+            case .invalid:
+                XCTFail("Unexpected invalid stream packet")
+                return
+            case .message(let type, let payload):
+                types.append(type)
+                payloads.append(payload)
+            }
+        }
+        XCTAssertEqual(types, [PWG2MessageType.ping.rawValue, PWG2MessageType.pong.rawValue, PWG2MessageType.inputMouse.rawValue])
+        XCTAssertEqual(payloads, [Data("a".utf8), Data("bb".utf8), Data("{}".utf8)])
+        XCTAssertEqual(buffer.startIndex, 0)
+    }
+
+    func testFrameAndAudioDecodingAcceptOffsetSlices() throws {
+        let framePayload = Data([0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0xFF, 0xD8, 0xFF, 0xD9, 0x00, 0x01])
+        let wrappedFrame = Data([1, 2, 3]) + framePayload
+        let frameSlice = wrappedFrame[3...]
+        XCTAssertNotEqual(frameSlice.startIndex, 0)
+        let frame = try XCTUnwrap(PWG2Frame(payload: frameSlice))
+        XCTAssertEqual(frame.width, 2)
+        XCTAssertEqual(frame.height, 2)
+        XCTAssertEqual(frame.jpeg, Data([0xFF, 0xD8, 0xFF, 0xD9, 0x00, 0x01]))
+
+        let audioPayload = Data([0, 0, 0xAC, 0x44, 0, 2, 1, 2, 3, 4])
+        let wrappedAudio = Data([9, 9]) + audioPayload
+        let audioSlice = wrappedAudio[2...]
+        XCTAssertNotEqual(audioSlice.startIndex, 0)
+        let chunk = try XCTUnwrap(PWG2AudioChunk(payload: audioSlice))
+        XCTAssertEqual(chunk.sampleRate, 44100)
+        XCTAssertEqual(chunk.channels, 2)
+        XCTAssertEqual(chunk.pcm, Data([1, 2, 3, 4]))
+    }
 }

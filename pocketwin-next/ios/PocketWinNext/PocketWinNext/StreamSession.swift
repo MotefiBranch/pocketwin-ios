@@ -395,18 +395,17 @@ final class StreamSession: ObservableObject {
 
     private func drainBuffer() {
         while received.count >= PWG2.headerSize {
-            let header = Data(received.prefix(PWG2.headerSize))
-            guard let decoded = PWG2.decodeHeader(header) else {
+            switch PWG2.drainOne(from: &received) {
+            case .needMore:
+                return
+            case .invalid:
                 fail("The PC sent an invalid stream packet.")
                 return
+            case .message(let rawType, let payload):
+                guard let type = PWG2MessageType(rawValue: rawType) else { continue }
+                handle(type, payload)
+                if stopping { return }
             }
-            let total = PWG2.headerSize + decoded.length
-            if received.count < total { return }
-            let payload = received.subdata(in: PWG2.headerSize..<total)
-            received.removeFirst(total)
-            guard let type = PWG2MessageType(rawValue: decoded.type) else { continue }
-            handle(type, payload)
-            if stopping { return }
         }
     }
 
