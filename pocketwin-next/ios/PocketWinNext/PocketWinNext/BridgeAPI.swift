@@ -45,6 +45,10 @@ final class BridgeAPI: @unchecked Sendable {
 
     // MARK: - Public calls
 
+    func health() async throws -> BridgeHealth {
+        try await send("GET", "/health")
+    }
+
     func catalog() async throws -> [CatalogGame] {
         let response: CatalogResponse = try await send("GET", "/catalog")
         return response.games

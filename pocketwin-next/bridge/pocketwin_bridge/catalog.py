@@ -383,3 +383,11 @@ class GameCatalog:
     def running_ids(self) -> list[str]:
         with self._lock:
             return [gid for gid, proc in self._running.items() if proc.poll() is None]
+
+    def running_process(self, game_id: str):
+        """Return the live Popen for a game launched by this catalog, if any."""
+        with self._lock:
+            proc = self._running.get(game_id)
+            if proc is None or proc.poll() is not None:
+                return None
+            return proc

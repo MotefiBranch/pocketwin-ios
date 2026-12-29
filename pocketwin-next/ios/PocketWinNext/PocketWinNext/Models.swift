@@ -236,6 +236,11 @@ struct LaunchRequest: Encodable {
     let extraArgs: [String]
 }
 
+struct BridgeHealth: Decodable {
+    let streamPort: Int?
+    let streamProtocol: String?
+}
+
 struct ApiErrorEnvelope: Decodable {
     let error: ApiErrorPayload
 

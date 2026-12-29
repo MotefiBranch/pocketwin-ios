@@ -27,7 +27,10 @@ from .http_client import RateLimitedSession
 from .images import ImageService
 from .metadata_service import MetadataService
 from .secret_vault import SecretVault
+from .session import SessionManager
 from .sources import F95Source, LewdCornerSource
+from .stream_server import create_stream_server
+from .windows_backend import create_backend
 
 log = logging.getLogger("pocketwin")
 
@@ -42,6 +45,7 @@ class Stack:
     lewdcorner_session: ForumSessionManager
     f95: F95Source
     lewdcorner: LewdCornerSource
+    sessions: SessionManager
     token: str
 
 
@@ -136,6 +140,7 @@ def build_stack(config: BridgeConfig, token: Optional[str] = None) -> Stack:
         lewdcorner_session=lc_session,
         f95=f95_source,
         lewdcorner=lc_source,
+        sessions=SessionManager(catalog=catalog, backend_factory=create_backend),
         token=pairing_token,
     )
 
@@ -178,12 +183,34 @@ def cmd_serve(args: argparse.Namespace) -> int:
         metadata=stack.metadata,
         images=stack.images,
         pairing_token=stack.token,
+        sessions=stack.sessions,
     )
     server = create_server(app)
     server.start_background()
+    stream_server = None
+    try:
+        stream_server = create_stream_server(
+            host=config.host,
+            port=config.stream_port,
+            pairing_token=stack.token,
+            manager=stack.sessions,
+        )
+        stream_server.start_background()
+    except OSError as exc:
+        log.warning(
+            "Stream port %s could not be opened (%s). Library and metadata stay up, "
+            "but game streaming is unavailable until the port is free.",
+            config.stream_port,
+            exc,
+        )
+        stream_server = None
     print()
     print("PocketWin Next bridge is running")
     print(f"  API          http://{server.server_address[0]}:{server.server_address[1]}/api/v1")
+    stream_note = (
+        f"port {stream_server.port}" if stream_server is not None else "UNAVAILABLE (port busy)"
+    )
+    print(f"  Stream       PWG2 on {stream_note}")
     for address in _lan_addresses():
         print(f"  LAN          http://{address}:{server.server_address[1]}/api/v1")
     print(f"  Pairing token {stack.token}")
@@ -198,6 +225,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         print("\nStopping PocketWin Next bridge...", flush=True)
     finally:
+        if stream_server is not None:
+            stream_server.stop()
+        stack.sessions.shutdown()
         server.stop()
         stack.metadata.shutdown()
     return 0
@@ -337,6 +367,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_library_args(serve)
     serve.add_argument("--host", default=None)
     serve.add_argument("--api-port", type=int, default=None)
+    serve.add_argument("--stream-port", type=int, default=None)
     serve.set_defaults(func=cmd_serve)
 
     login = sub.add_parser("login-f95", help="Sign in to F95 and save an encrypted session")

@@ -50,6 +50,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var baseURL: String = ""
     @Published private(set) var api: BridgeAPI?
     @Published private(set) var launchingGameID: String?
+    @Published private(set) var streamPort: Int = 9777
     @Published var playAlert: PlayAlert?
 
     private var token: String?
@@ -61,6 +62,8 @@ final class AppModel: ObservableObject {
     init() {
         baseURL = UserDefaults.standard.string(forKey: BridgeDefaults.baseURLKey) ?? ""
         token = KeychainStore.load()
+        let savedPort = UserDefaults.standard.integer(forKey: "pocketwin.streamPort")
+        streamPort = savedPort >= 1 && savedPort <= 65535 ? savedPort : 9777
         loadCaches()
         if let api = makeAPI() {
             self.api = api
@@ -73,6 +76,23 @@ final class AppModel: ObservableObject {
     }
 
     var isOnline: Bool { connection.isOnline }
+
+    /// Host/port/token for the PWG2 stream socket, derived from the same
+    /// bridge address and pairing token used by the HTTP metadata API.
+    var streamEndpoint: StreamEndpoint? {
+        guard hasCredentials, let token, !token.isEmpty,
+              let components = URLComponents(string: baseURL),
+              let host = components.host, !host.isEmpty
+        else { return nil }
+        let port = UInt16(clamping: streamPort)
+        return StreamEndpoint(host: host, port: port == 0 ? 9777 : port, token: token)
+    }
+
+    private func applyStreamPort(_ value: Int?) {
+        guard let value, value >= 1, value <= 65535 else { return }
+        streamPort = value
+        UserDefaults.standard.set(value, forKey: "pocketwin.streamPort")
+    }
 
     func metadata(for gameID: String) -> GameMetadata? {
         metadataByGame[gameID]
@@ -119,6 +139,9 @@ final class AppModel: ObservableObject {
             api = candidate
             games = remote
             connection = .online
+            if let health = try? await candidate.health() {
+                applyStreamPort(health.streamPort)
+            }
             metadataErrors.removeAll()
             saveCaches()
             scheduleCoverPrefetch()
@@ -141,6 +164,9 @@ final class AppModel: ObservableObject {
             let remote = try await api.catalog()
             games = remote
             connection = .online
+            if let health = try? await api.health() {
+                applyStreamPort(health.streamPort)
+            }
             saveCaches()
             scheduleCoverPrefetch()
         } catch {
@@ -159,6 +185,7 @@ final class AppModel: ObservableObject {
         api = nil
         connection = .notConfigured
         baseURL = ""
+        streamPort = 9777
         games = []
         metadataByGame = [:]
         metadataErrors = [:]

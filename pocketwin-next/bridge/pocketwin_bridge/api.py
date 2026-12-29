@@ -37,12 +37,18 @@ class BridgeApp:
         metadata: MetadataService,
         images: ImageService,
         pairing_token: str,
+        sessions: Any = None,
     ) -> None:
         self.config = config
         self.catalog = catalog
         self.metadata = metadata
         self.images = images
         self.pairing_token = pairing_token
+        self.sessions = sessions
+
+    @property
+    def stream_port(self) -> int:
+        return int(getattr(self.config, "stream_port", 9777))
 
     def check_token(self, header_value: Optional[str]) -> bool:
         if not header_value or not header_value.startswith("Bearer "):
@@ -186,11 +192,25 @@ class ApiHandler(BaseHTTPRequestHandler):
                         "version": __version__,
                         "apiVersion": 1,
                         "authRequired": True,
+                        "streamPort": app.stream_port,
+                        "streamProtocol": "PWG2",
                     },
                 )
                 return
 
             if not self._authorised():
+                return
+
+            if path in {"/api/v1/stream/status", "/api/v1/stream/status/"} and method == "GET":
+                described = app.sessions.describe() if app.sessions is not None else {"active": False}
+                self._send_json(
+                    200,
+                    {
+                        "streamPort": app.stream_port,
+                        "protocol": "PWG2",
+                        "session": described,
+                    },
+                )
                 return
 
             if path in {"/api/v1/catalog", "/api/v1/catalog/"} and method == "GET":
@@ -286,7 +306,10 @@ class ApiHandler(BaseHTTPRequestHandler):
             return
 
         if action == "stop" and method == "POST":
-            stopped = app.catalog.stop(game_id)
+            if app.sessions is not None:
+                stopped = app.sessions.stop_game(game_id)
+            else:
+                stopped = app.catalog.stop(game_id)
             self._send_json(200, {"ok": True, "stopped": stopped})
             return
 

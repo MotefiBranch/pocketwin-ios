@@ -1,5 +1,11 @@
 import SwiftUI
 
+private struct StreamTarget: Identifiable {
+    let id = UUID()
+    let game: CatalogGame
+    let endpoint: StreamEndpoint
+}
+
 struct GameDetailView: View {
     @EnvironmentObject private var app: AppModel
     let game: CatalogGame
@@ -9,6 +15,7 @@ struct GameDetailView: View {
     @State private var showMatch = false
     @State private var showViewer = false
     @State private var previewIndex = 0
+    @State private var streamTarget: StreamTarget?
 
     private var metadata: GameMetadata? { app.metadata(for: game.id) }
     private var detailError: String? { app.metadataErrors[game.id] }
@@ -98,6 +105,9 @@ struct GameDetailView: View {
         }
         .fullScreenCover(isPresented: $showViewer) {
             ImageViewerView(images: metadata?.images ?? [], initialIndex: previewIndex)
+        }
+        .fullScreenCover(item: $streamTarget) { target in
+            StreamView(game: target.game, endpoint: target.endpoint)
         }
         .alert(
             app.playAlert?.title ?? "",
@@ -210,7 +220,13 @@ struct GameDetailView: View {
     private var playRow: some View {
         HStack(spacing: 12) {
             Button {
-                app.play(game)
+                if app.isOnline, let endpoint = app.streamEndpoint {
+                    streamTarget = StreamTarget(game: game, endpoint: endpoint)
+                } else {
+                    // Offline or missing stream info: keep the honest bridge
+                    // launch error path instead of opening a dead stream.
+                    app.play(game)
+                }
             } label: {
                 HStack(spacing: 8) {
                     if isLaunching {
@@ -234,6 +250,21 @@ struct GameDetailView: View {
             .buttonStyle(SecondaryButtonStyle())
             .accessibilityLabel("Change matched forum threads")
         }
+    }
+
+    private func beginPlay() {
+        guard app.isOnline else {
+            app.play(game)
+            return
+        }
+        guard let endpoint = app.streamEndpoint else {
+            app.playAlert = PlayAlert(
+                title: "Stream unavailable",
+                message: "Reconnect to your PC bridge so PocketWin can find the game stream port."
+            )
+            return
+        }
+        streamTarget = StreamTarget(game: game, endpoint: endpoint)
     }
 
     // MARK: - Metadata content
