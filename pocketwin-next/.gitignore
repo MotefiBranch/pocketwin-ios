@@ -1,0 +1,20 @@
+# Local bridge configuration, sessions and caches (never commit these)
+bridge/bridge.json
+bridge/*.log
+bridge/*.sqlite3
+bridge/*.sqlite3-*
+bridge/*.bin
+bridge/pairing_token.txt
+bridge/bridge_data/
+bridge/.pytest_cache/
+bridge/**/__pycache__/
+bridge/**/*.pyc
+
+# XcodeGen output and local Xcode state
+ios/PocketWinNext/PocketWinNext.xcodeproj/
+ios/PocketWinNext/*.xcworkspace/
+ios/PocketWinNext/DerivedData/
+ios/PocketWinNext/build/
+xcuserdata/
+*.xcuserstate
+.DS_Store

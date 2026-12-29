@@ -1,0 +1,9 @@
+# PocketWin Next bridge - PC-side runtime requirements (Python 3.11+)
+requests>=2.31
+beautifulsoup4>=4.12
+lxml>=5.0
+Pillow>=10.0
+pywin32>=306; sys_platform == "win32"
+
+# Tests
+pytest>=8.0

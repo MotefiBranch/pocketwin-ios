@@ -1,0 +1,280 @@
+# PocketWin Next
+
+A clean, GPU-only rendition of PocketWin. The Windows PC keeps the games, GPU,
+F95/LewdCorner sessions, image cache and metadata. The iPhone is the screen:
+a calm cover library, a real detail page, and Play launches the exact PC game
+you tapped.
+
+**The original `ios/` and `wifi-gpu-bridge/` projects are not modified by
+anything in this folder.** This is a side-by-side build so both can be compared
+and run independently.
+
+## What exists today
+
+| Area | Status |
+| --- | --- |
+| PC catalog: scan folders, stable IDs, titles/engine, launch and stop by ID | Done |
+| Authenticated bridge API with a pairing token | Done |
+| F95 adapter: search, thread parsing, encrypted session, cookie import | Done |
+| LewdCorner adapter: account-free search, thread parsing, gallery fallback, Cloudflare-challenge handling and browser-cookie import | Done |
+| Text precedence: F95 first, LewdCorner fills gaps | Done |
+| Image pipeline: bounded download, EXIF strip, resize to JPEG thumb/display, local cache | Done |
+| Manual match overrides, alternative candidates, validation | Done |
+| Non-blocking metadata for the phone, stale-while-refresh, last-good-page retention | Done |
+| Fresh iOS app: setup, cover library, detail page, description Read more, genres/tags, gallery viewer, sources, manual match, settings | Done (needs Xcode build) |
+| Game video streaming, input injection, audio, custom touch layouts | Not in this milestone; original bridge still runs separately |
+
+The iOS target contains no QEMU, CocoaSpice, JIT/StikDebug, base image, or
+WebDAV code. It only knows the PocketWin Next bridge API.
+
+## Layout
+
+```
+pocketwin-next/
+├── bridge/                     # Python PC companion
+│   ├── pocketwin_bridge/
+│   │   ├── api.py              # HTTP API + bearer-token auth
+│   │   ├── catalog.py          # find games, launch by opaque ID
+│   │   ├── metadata_service.py # precedence, overrides, SQLite cache
+│   │   ├── sources/xenforo.py  # F95 + LewdCorner parsers/adapters
+│   │   ├── images.py           # safe image fetch + JPEG re-encode + cache
+│   │   ├── f95_session.py      # F95 login + F95/LewdCorner browser-cookie import (PC only)
+│   │   ├── secret_vault.py     # Windows DPAPI-protected session blob
+│   │   └── main.py             # `serve`, `login-f95`, `import-cookies`, `list`, `refresh`
+│   ├── tests/                  # 62 fixture-backed tests
+│   ├── bridge.example.json
+│   ├── start_bridge.bat
+│   └── requirements.txt
+└── ios/PocketWinNext/          # New iOS app (XcodeGen)
+    ├── project.yml
+    ├── PocketWinNext/          # SwiftUI sources
+    └── PocketWinNextTests/
+```
+
+## 1. Run the PC bridge
+
+Requires Python 3.11+ on Windows.
+
+```powershell
+cd pocketwin-next\bridge
+python -m pip install -r requirements.txt
+copy bridge.example.json bridge.json
+# Edit bridge.json: set libraryRoots to your folder-of-games folder(s)
+python run_bridge.py serve --config bridge.json
+# or: python -m pocketwin_bridge serve --config bridge.json
+```
+
+Or pass folders directly without a config file:
+
+```powershell
+python run_bridge.py serve --root "G:\XLibrary"
+# Single executable instead of a folder:
+python run_bridge.py serve --game "G:\XLibrary\Some Game\Game.exe"
+```
+
+On start the bridge prints its LAN addresses and pairing token, for example:
+
+```
+PocketWin Next bridge is running
+  API          http://0.0.0.0:9780/api/v1
+  LAN          http://192.168.0.11:9780/api/v1
+  Pairing token <random token>
+```
+
+Enter the **LAN address** and **token** in the iPhone app. Use the Tailscale
+address instead if the PC is reached over Tailscale. Keep `bridge.json` and
+the token private.
+
+`libraryRoots` is a folder that contains one subfolder per game. Each game
+folder can be a Unity build (direct or nested in a subfolder) or any folder
+with a primary `.exe`. Crash handlers, uninstallers, redistributables and
+`_CommonRedist` are skipped. `games` adds individual executables. Game IDs are
+stable hashes of the executable path; the phone never sends file paths.
+
+### Useful bridge commands
+
+```powershell
+python run_bridge.py list --root "G:\XLibrary"
+python run_bridge.py refresh --root "G:\XLibrary" "Post Nut Calamity"
+```
+
+## 2. F95 sign-in (stays on the PC)
+
+LewdCorner works with **no credentials**. F95 usually needs a session, so the
+bridge does not claim F95 content until you sign in there.
+
+Preferred: interactive login.
+
+```powershell
+python run_bridge.py login-f95
+```
+
+The username/password are submitted to the normal F95 login form, and only the
+resulting `f95zone.to` cookies are saved, protected with Windows DPAPI. The
+password is never stored. If F95 responds with a captcha, two-step check or
+other challenge, the command fails closed and saves nothing.
+
+For sites/challenges that block automated form login, sign in normally in a
+browser on the PC, export a **Netscape `cookies.txt`** for `f95zone.to`, and
+run:
+
+```powershell
+python run_bridge.py import-cookies C:\path\to\cookies.txt --source f95
+```
+
+Only F95-domain cookies are kept; everything else in the file is discarded.
+Delete `%LOCALAPPDATA%\PocketWin\f95_session.bin` (or run login again) to
+reset the session.
+
+Unattended setups can set `POCKETWIN_F95_USERNAME` and
+`POCKETWIN_F95_PASSWORD` for the process environment only; they are never
+written to logs or config.
+
+Without a session, games still get LewdCorner descriptions and galleries when
+LewdCorner is reachable; the detail page reports that F95 is waiting for
+sign-in.
+
+### LewdCorner and Cloudflare
+
+LewdCorner needs **no account**, but it is behind Cloudflare. On some
+networks, automated requests (and even headless browsers) receive a
+"Just a moment…" browser challenge instead of the page. The bridge detects
+that challenge and reports **"blocked"** with an explanation — it never calls
+a blocked page "no match".
+
+If your PC gets that challenge:
+
+1. Open `lewdcorner.com` in a normal browser on the PC and let the check finish.
+2. Export a Netscape `cookies.txt` for the site (including its
+   `cf_clearance` cookie).
+3. Run:
+
+```powershell
+python run_bridge.py import-cookies C:\path\to\cookies.txt --source lewdcorner
+```
+
+Those browser cookies are kept only for `lewdcorner.com` and stored with
+DPAPI. The bridge sends them back on LewdCorner requests, which normally
+clears the challenge until the cookie expires. No credentials are involved.
+
+It is also fine to skip this: F95 content still works when signed in, and you
+can paste a LewdCorner thread URL directly in **Change match**.
+
+## 3. Metadata behaviour
+
+- **F95 is primary for text**: title, developer, version, updated date,
+  description, tags and genres.
+- **LewdCorner fills gaps** and is the account-free fallback (browser clearance
+  cookies may still be needed on some networks; see above).
+- **Images prefer LewdCorner** first (no sign-in), then F95 extras. The
+  gallery is capped (default 12) and de-duplicated.
+- Each game is fetched **on demand**, cached in SQLite (default 7 days), and
+  refreshed in the background. The phone never blocks waiting for a forum.
+- If a refresh temporarily fails, the **last good page is kept** with its
+  original matched source links and a "stale" marker rather than being wiped.
+- A failed image is skipped; the rest of the page still loads.
+- **Blocked is not unmatched.** If a source needs sign-in or answers with an
+  anti-bot challenge, it is marked `needsAuth`; if neither source could
+  actually be searched, the status is `blocked` rather than `unmatched`.
+  Cached pages are refreshed through the same check and keep their last good
+  content (with their original matched source links) if a refresh is blocked.
+- **Matching is conservative**: normalised titles must match nearly exactly.
+  Close-but-not-exact matches are suggested in **Change match** for a human to
+  choose. You can also paste a thread URL or a search title/developer. Override
+  URLs are validated against `f95zone.to` / `lewdcorner.com` only.
+- Scraped pages exclude spoilers and download/mirror links. The bridge gathers
+  presentation metadata, not game downloads.
+
+## 4. API summary
+
+All endpoints except `GET /api/v1/health` require
+`Authorization: Bearer <pairing-token>`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/health` | Service name/version and whether auth is required |
+| GET | `/catalog?q=` | List games (no executable paths) |
+| POST | `/catalog/refresh` | Rescan PC library roots |
+| GET | `/games/{id}` | Catalog game + non-blocking metadata |
+| GET | `/games/{id}/metadata` | Metadata only (cached or pending) |
+| POST | `/games/{id}/refresh` | Schedule a refresh; returns current/pending metadata |
+| PUT | `/games/{id}/match` | Set/clear `f95Url`, `lewdcornerUrl`, `title`, `developer` |
+| POST | `/games/{id}/launch` | Launch that exact game; optional `{"extraArgs":[]}` |
+| POST | `/games/{id}/stop` | Stop a game launched by this bridge process |
+| GET | `/images/{imageId}?size=thumb\|display` | Locally cached JPEG; ETag/304 supported |
+
+Metadata responses include `status` (`pending`, `ready`, `partial`,
+`unmatched`, `blocked`), `refreshing`, `stale`, `warnings`, per-source match state and
+rate-limited `images` descriptors. Requests are paced per host (default 2.5 s).
+Image URLs are validated to be public HTTP(S) targets before fetching, and
+remote content is re-encoded locally before it is served to the phone.
+
+### Security notes
+
+- The bridge is for your LAN/Tailscale. The token is printed locally and
+  stored on the phone in the Keychain. Traffic is plain HTTP unless you put
+  HTTPS/TLS or Tailscale in front; do not expose port 9780 to the internet.
+- F95 cookies never leave the PC and are stored with DPAPI.
+- `/games/{id}/launch` only launches executables already in the PC catalog.
+- CORS is intentionally not enabled; this is not a browser API.
+
+## 5. Build the iOS app
+
+Requirements: macOS with Xcode 15.4+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+```bash
+cd pocketwin-next/ios/PocketWinNext
+xcodegen generate
+open PocketWinNext.xcodeproj
+```
+
+Select your development team/signing in Xcode (or set `DEVELOPMENT_TEAM` in
+`project.yml`) and run on an iPhone or simulator. For a device, allow Local
+Network access when prompted.
+
+The app flow:
+
+1. **Setup** asks for the PC bridge address (`http://<pc-ip>:9780`) and the
+   pairing token; it verifies the token against `/catalog` before saving.
+2. **Library** shows a cover grid with a small PC connection pill, search,
+   pull-to-refresh and a single Settings gear.
+3. Tapping a game opens its **detail page**: hero art, title, developer,
+   version, updated date, Play, sections for description (with Read more),
+   genres/tags, horizontal gallery with a full-screen viewer, and source rows
+   for F95zone and LewdCorner.
+4. **Change match** shows alternatives, lets you paste validated thread URLs
+   or a cleaner title, and saves; metadata refreshes immediately.
+5. Offline, the cached catalog, descriptions, tags and cached images remain
+   browsable; Play reports that the PC is offline.
+
+The old app's JIT button, base image picker, WebDAV server, RAM limit,
+resolution settings and emulator flags are absent from this target.
+
+## 6. Tests
+
+```powershell
+cd pocketwin-next\bridge
+python -m pytest
+```
+
+The tests cover title matching, XenForo parsing, precedence/fallback,
+last-good-page retention, manual overrides, image resizing/EXIF stripping,
+private-address rejection, DPAPI session round-trip (where available), catalog
+identity, launch-by-ID, API auth and the end-to-end HTTP metadata/image flow.
+
+iOS unit tests (`PocketWinNextTests`) cover endpoint normalisation, metadata
+decoding/fallback rules and Keychain round-trip. They need macOS/Xcode to run
+and are wired into the `PocketWinNext` scheme.
+
+## Next milestones
+
+This repository currently delivers the **GPU-only shell and detail-page
+milestone** (library, detail page, catalog/launch, metadata, matching, images).
+Still to build in this new line, in order:
+
+1. Video streaming from the PC session with a new GPU bridge service.
+2. Shared pointer input, PC keyboard/mouse pass-through, touch, and focus
+   confinement.
+3. Per-game audio routing to the phone with bounded playback.
+4. Customisable touch controls and per-game layouts (the replacement for the
+   fixed button bar).

@@ -1,0 +1,354 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+final class AppModel: ObservableObject {
+    enum Connection: Equatable {
+        case notConfigured
+        case connecting
+        case online
+        case offline(String)
+
+        var isOnline: Bool {
+            if case .online = self { return true }
+            return false
+        }
+
+        var isBusy: Bool {
+            if case .connecting = self { return true }
+            return false
+        }
+
+        var label: String {
+            switch self {
+            case .notConfigured: return "Not connected"
+            case .connecting: return "Connecting…"
+            case .online: return "PC online"
+            case .offline: return "PC offline"
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .notConfigured: return "Add your PC bridge address to get started."
+            case .connecting: return "Looking for the PocketWin bridge on your PC…"
+            case .online: return "Connected to your PC."
+            case .offline(let message): return message
+            }
+        }
+
+        var isFailure: Bool {
+            if case .offline = self { return true }
+            return false
+        }
+    }
+
+    @Published private(set) var connection: Connection = .notConfigured
+    @Published private(set) var games: [CatalogGame] = []
+    @Published private(set) var metadataByGame: [String: GameMetadata] = [:]
+    @Published private(set) var metadataErrors: [String: String] = [:]
+    @Published private(set) var baseURL: String = ""
+    @Published private(set) var api: BridgeAPI?
+    @Published private(set) var launchingGameID: String?
+    @Published var playAlert: PlayAlert?
+
+    private var token: String?
+    private var didBootstrap = false
+    private var pollingTasks: [String: Task<GameMetadata?, Never>] = [:]
+    private var pollingTokens: [String: UUID] = [:]
+    private var coverPrefetch: Task<Void, Never>?
+
+    init() {
+        baseURL = UserDefaults.standard.string(forKey: BridgeDefaults.baseURLKey) ?? ""
+        token = KeychainStore.load()
+        loadCaches()
+        if let api = makeAPI() {
+            self.api = api
+            self.connection = .connecting
+        }
+    }
+
+    var hasCredentials: Bool {
+        !baseURL.isEmpty && !(token ?? "").isEmpty
+    }
+
+    var isOnline: Bool { connection.isOnline }
+
+    func metadata(for gameID: String) -> GameMetadata? {
+        metadataByGame[gameID]
+    }
+
+    func isRefreshing(_ gameID: String) -> Bool {
+        pollingTokens[gameID] != nil || metadataByGame[gameID]?.refreshing == true
+    }
+
+    // MARK: - Lifecycle
+
+    func bootstrap() async {
+        guard !didBootstrap else { return }
+        didBootstrap = true
+        guard hasCredentials, let api else {
+            if !hasCredentials { connection = .notConfigured }
+            return
+        }
+        await refreshCatalog(using: api)
+    }
+
+    @discardableResult
+    func connect(serverAddress: String, token rawToken: String) async -> Bool {
+        guard let normalized = BridgeEndpoint.normalize(serverAddress) else {
+            connection = .offline(BridgeAPIError.invalidAddress.localizedDescription)
+            return false
+        }
+        let cleanToken = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanToken.isEmpty else {
+            connection = .offline("Enter the pairing token printed by the bridge.")
+            return false
+        }
+        connection = .connecting
+        let candidate = BridgeAPI(baseURL: normalized, token: cleanToken)
+        do {
+            let remote = try await candidate.catalog()
+            guard KeychainStore.save(cleanToken) else {
+                connection = .offline("The pairing token could not be saved in the Keychain.")
+                return false
+            }
+            UserDefaults.standard.set(normalized, forKey: BridgeDefaults.baseURLKey)
+            baseURL = normalized
+            token = cleanToken
+            api = candidate
+            games = remote
+            connection = .online
+            metadataErrors.removeAll()
+            saveCaches()
+            scheduleCoverPrefetch()
+            return true
+        } catch {
+            connection = .offline(Self.describe(error))
+            return false
+        }
+    }
+
+    func refreshCatalog() async {
+        if let api {
+            await refreshCatalog(using: api)
+        }
+    }
+
+    private func refreshCatalog(using api: BridgeAPI) async {
+        connection = .connecting
+        do {
+            let remote = try await api.catalog()
+            games = remote
+            connection = .online
+            saveCaches()
+            scheduleCoverPrefetch()
+        } catch {
+            connection = .offline(Self.describe(error))
+        }
+    }
+
+    func disconnect() {
+        coverPrefetch?.cancel()
+        for task in pollingTasks.values { task.cancel() }
+        pollingTasks.removeAll()
+        pollingTokens.removeAll()
+        KeychainStore.delete()
+        UserDefaults.standard.removeObject(forKey: BridgeDefaults.baseURLKey)
+        token = nil
+        api = nil
+        connection = .notConfigured
+        baseURL = ""
+        games = []
+        metadataByGame = [:]
+        metadataErrors = [:]
+        playAlert = nil
+        launchingGameID = nil
+        saveCaches()
+    }
+
+    // MARK: - Metadata
+
+    /// Starts (or joins) the metadata load for a game and waits until the
+    /// server has finished any pending refresh. Returns the latest value.
+    @discardableResult
+    func loadMetadata(for gameID: String, force: Bool = false) async -> GameMetadata? {
+        guard let api else { return metadataByGame[gameID] }
+        if !force, let existing = pollingTasks[gameID] {
+            return await existing.value
+        }
+        if force {
+            pollingTasks[gameID]?.cancel()
+            pollingTasks[gameID] = nil
+            pollingTokens[gameID] = nil
+        }
+        let token = UUID()
+        pollingTokens[gameID] = token
+        let task = Task<GameMetadata?, Never> { [weak self] in
+            guard let self else { return nil }
+            return await self.runMetadataLoop(gameID: gameID, force: force, api: api)
+        }
+        pollingTasks[gameID] = task
+        let result = await task.value
+        if pollingTokens[gameID] == token {
+            pollingTasks[gameID] = nil
+            pollingTokens[gameID] = nil
+        }
+        return result
+    }
+
+    @discardableResult
+    func setMatch(for gameID: String, request: MatchOverrideRequest) async throws -> GameMetadata {
+        guard let api else {
+            throw BridgeAPIError.transport("Connect to the PC bridge before changing a match.")
+        }
+        pollingTasks[gameID]?.cancel()
+        pollingTasks[gameID] = nil
+        pollingTokens[gameID] = nil
+        let scheduled = try await api.setMatch(for: gameID, request: request)
+        metadataByGame[gameID] = scheduled
+        metadataErrors[gameID] = nil
+        if let result = await loadMetadata(for: gameID) {
+            return result
+        }
+        return scheduled
+    }
+
+    private func runMetadataLoop(gameID: String, force: Bool, api: BridgeAPI) async -> GameMetadata? {
+        metadataErrors[gameID] = nil
+        do {
+            var current: GameMetadata
+            if force {
+                current = try await api.refreshMetadata(for: gameID)
+            } else {
+                current = try await api.metadata(for: gameID)
+            }
+            metadataByGame[gameID] = current
+            var attempts = 0
+            while !Task.isCancelled,
+                  attempts < 45,
+                  current.refreshing || current.status == "pending" {
+                try await Task.sleep(nanoseconds: 700_000_000)
+                current = try await api.metadata(for: gameID)
+                metadataByGame[gameID] = current
+                attempts += 1
+            }
+            saveCaches()
+            return current
+        } catch is CancellationError {
+            return metadataByGame[gameID]
+        } catch {
+            if Task.isCancelled { return metadataByGame[gameID] }
+            metadataErrors[gameID] = Self.describe(error)
+            return metadataByGame[gameID]
+        }
+    }
+
+    /// Fetch cover art in the background, a couple of games at a time, so the
+    /// library grid fills in without blocking or hammering the PC.
+    private func scheduleCoverPrefetch() {
+        coverPrefetch?.cancel()
+        let pendingIDs = games
+            .filter { metadataByGame[$0.id] == nil }
+            .prefix(30)
+            .map(\.id)
+        guard !pendingIDs.isEmpty else { return }
+        coverPrefetch = Task { [weak self] in
+            for id in pendingIDs {
+                if Task.isCancelled { break }
+                _ = await self?.loadMetadata(for: id)
+            }
+        }
+    }
+
+    // MARK: - Launch
+
+    func play(_ game: CatalogGame) {
+        guard let api else {
+            playAlert = PlayAlert(
+                title: "Not connected",
+                message: "Add your PC bridge in Settings before launching a game."
+            )
+            return
+        }
+        guard connection.isOnline else {
+            playAlert = PlayAlert(
+                title: "PC offline",
+                message: "\(game.subtitle) can only launch while the PC bridge is connected.\n\n\(connection.detail)"
+            )
+            return
+        }
+        guard launchingGameID == nil else { return }
+        launchingGameID = game.id
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.launchingGameID = nil }
+            do {
+                let response = try await api.launch(gameID: game.id)
+                playAlert = PlayAlert(
+                    title: response.alreadyRunning ? "Already running" : "Launched",
+                    message: response.alreadyRunning
+                        ? "\(game.subtitle) is already running on your PC."
+                        : "\(game.subtitle) is starting on your PC."
+                )
+                await refreshCatalog(using: api)
+            } catch {
+                playAlert = PlayAlert(
+                    title: "Could not launch",
+                    message: Self.describe(error)
+                )
+            }
+        }
+    }
+
+    // MARK: - Cache and errors
+
+    private var cacheDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("PocketWinNext", isDirectory: true)
+    }
+
+    private func cacheURL(_ name: String) -> URL {
+        cacheDirectory.appendingPathComponent(name)
+    }
+
+    private func loadCaches() {
+        let decoder = JSONDecoder()
+        if let data = try? Data(contentsOf: cacheURL("catalog.json")),
+           let cachedGames = try? decoder.decode([CatalogGame].self, from: data) {
+            games = cachedGames
+        }
+        if let data = try? Data(contentsOf: cacheURL("metadata.json")),
+           let cachedMetadata = try? decoder.decode([String: GameMetadata].self, from: data) {
+            metadataByGame = cachedMetadata
+        }
+    }
+
+    private func saveCaches() {
+        do {
+            try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            let catalogData = try encoder.encode(games)
+            try catalogData.write(to: cacheURL("catalog.json"), options: .atomic)
+            let metadataData = try encoder.encode(metadataByGame)
+            try metadataData.write(to: cacheURL("metadata.json"), options: .atomic)
+        } catch {
+            // Cache persistence is best-effort; the live bridge remains usable.
+        }
+    }
+
+    private func makeAPI() -> BridgeAPI? {
+        guard !baseURL.isEmpty, let token, !token.isEmpty else { return nil }
+        guard let normalized = BridgeEndpoint.normalize(baseURL), normalized == baseURL else {
+            return nil
+        }
+        return BridgeAPI(baseURL: baseURL, token: token)
+    }
+
+    static func describe(_ error: Error) -> String {
+        if let localized = error as? LocalizedError, let description = localized.errorDescription {
+            return description
+        }
+        return error.localizedDescription
+    }
+}
