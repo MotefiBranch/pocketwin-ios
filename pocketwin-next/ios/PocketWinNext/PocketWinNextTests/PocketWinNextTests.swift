@@ -156,7 +156,18 @@ final class PocketWinNextTests: XCTestCase {
         XCTAssertEqual(widget.opacity, 1.0)
         let moved = widget.moved(toX: 0.5, y: 0.5)
         XCTAssertEqual(moved.x, 0.0)
-        XCTAssertEqual(moved.y, 0.0)
+        XCTAssertEqual(moved.y, 0.5, accuracy: 0.0001)
+        let clampedMove = TouchWidget(
+            kind: .key, label: "W", keys: [VirtualKeys.w],
+            x: 0.1, y: 0.1, width: 0.2, height: 0.2
+        ).moved(toX: 0.95, y: 0.98)
+        XCTAssertEqual(clampedMove.x, 0.8, accuracy: 0.0001)
+        XCTAssertEqual(clampedMove.y, 0.8, accuracy: 0.0001)
+        let resized = clampedMove.resized(toWidth: 0.01, height: 2.0)
+        XCTAssertEqual(resized.width, 0.04, accuracy: 0.0001)
+        XCTAssertEqual(resized.height, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(resized.x, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(resized.y, 0.0, accuracy: 0.0001)
         let key = TouchWidget(
             kind: .key, label: "Q", keys: [VirtualKeys.q, VirtualKeys.w],
             x: 0.1, y: 0.1, width: 0.1, height: 0.1
