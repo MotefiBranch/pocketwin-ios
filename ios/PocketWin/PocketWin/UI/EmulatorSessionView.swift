@@ -143,9 +143,14 @@ struct EmulatorSessionView: View {
             Button {
                 directTouchMode.toggle()
             } label: {
-                Image(systemName: directTouchMode ? "hand.tap.fill" : "computermouse.fill")
+                Label(
+                    directTouchMode ? "TAP" : "LOOK",
+                    systemImage: directTouchMode ? "hand.tap.fill" : "computermouse.fill"
+                )
+                .font(.caption.bold())
             }
             .buttonStyle(.bordered)
+            .tint(directTouchMode ? .cyan : .indigo)
 
             Button {
                 showControlsOverlay.toggle()

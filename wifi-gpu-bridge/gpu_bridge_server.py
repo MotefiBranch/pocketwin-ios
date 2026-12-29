@@ -34,6 +34,7 @@ MSG_LAUNCH_GAME = 0x10
 MSG_STOP_GAME = 0x11
 MSG_STATUS = 0x12
 MSG_FRAME = 0x20
+MSG_AUDIO = 0x21
 MSG_INPUT_KEY = 0x30
 MSG_INPUT_MOUSE = 0x31
 MSG_GPU_CMD_BATCH = 0x40
@@ -171,12 +172,20 @@ def find_game_window(pid: Optional[int]) -> Optional[tuple[int, tuple[int, int, 
             _, win_pid = win32process.GetWindowThreadProcessId(hwnd)
             if win_pid == pid:
                 rect = win32gui.GetWindowRect(hwnd)
-                if rect[2] - rect[0] > 100 and rect[3] - rect[1] > 100:
-                    found.append((hwnd, rect))
+                w = rect[2] - rect[0]
+                h = rect[3] - rect[1]
+                if w > 100 and h > 100:
+                    cls = win32gui.GetClassName(hwnd)
+                    is_unity = 1 if cls == "UnityWndClass" else 0
+                    found.append((is_unity, w * h, hwnd, rect))
             return True
 
         win32gui.EnumWindows(cb, None)
-        return found[0] if found else None
+        if not found:
+            return None
+        found.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        _, _, hwnd, rect = found[0]
+        return hwnd, rect
     except Exception:
         return None
 
@@ -187,11 +196,12 @@ def find_game_window_rect(pid: Optional[int]) -> Optional[tuple[int, int, int, i
 
 
 def cloak_game_window(hwnd: int) -> bool:
-    """Hide game window from the PC desktop while keeping GPU rendering active.
+    """Hide game window from the PC desktop while keeping GPU rendering and input active.
 
-    Uses WS_EX_TOOLWINDOW (no taskbar/Alt+Tab), WS_EX_NOACTIVATE (no focus steal),
-    WS_EX_TRANSPARENT (click-through on PC), WS_EX_LAYERED alpha=1 (keeps DWM
-    compositing live for PrintWindow), and HWND_BOTTOM ordering.
+    Uses WS_EX_TOOLWINDOW (no taskbar/Alt+Tab) and WS_EX_LAYERED alpha=1 (0.4% opacity,
+    visually invisible on monitor while keeping DWM compositing live for PrintWindow),
+    pushed to HWND_BOTTOM initially. Omits WS_EX_NOACTIVATE / WS_EX_TRANSPARENT so
+    Unity.InputSystem can receive focus and real SendInput clicks/keys.
     """
     try:
         user32 = ctypes.windll.user32
@@ -208,7 +218,7 @@ def cloak_game_window(hwnd: int) -> bool:
         SWP_SHOWWINDOW = 0x0040
 
         ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-        desired = ex_style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT
+        desired = (ex_style | WS_EX_TOOLWINDOW | WS_EX_LAYERED) & ~(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)
         if desired != ex_style:
             user32.SetWindowLongW(hwnd, GWL_EXSTYLE, desired)
         user32.SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA)
@@ -272,14 +282,214 @@ def make_status_frame(width: int, height: int, text: str, quality: int = 70) -> 
     return enc.tobytes(), (time.perf_counter() - t0) * 1000.0
 
 
-def inject_key(vk_code: int, down: bool, hwnd: Optional[int] = None) -> None:
+# Win32 SendInput structs (x64 sizeof(INPUT) == 40)
+_ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", ctypes.c_long),
+        ("dy", ctypes.c_long),
+        ("mouseData", ctypes.c_ulong),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", _ULONG_PTR),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", _ULONG_PTR),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", ctypes.c_ulong),
+        ("wParamL", ctypes.c_ushort),
+        ("wParamH", ctypes.c_ushort),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", _MOUSEINPUT),
+        ("ki", _KEYBDINPUT),
+        ("hi", _HARDWAREINPUT),
+    ]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_ulong),
+        ("union", _INPUT_UNION),
+    ]
+
+
+def focus_game_window(hwnd: int) -> bool:
+    """Focus the (still alpha=1 invisible) game window so Unity.InputSystem accepts input."""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        if user32.GetForegroundWindow() == hwnd:
+            return True
+        fg = user32.GetForegroundWindow()
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+        attached_fg = False
+        attached_tg = False
+        try:
+            if fg_tid and fg_tid != cur_tid:
+                attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            if target_tid and target_tid != cur_tid:
+                attached_tg = bool(user32.AttachThreadInput(cur_tid, target_tid, True))
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetFocus(hwnd)
+        finally:
+            if attached_tg:
+                user32.AttachThreadInput(cur_tid, target_tid, False)
+            if attached_fg:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+        return user32.GetForegroundWindow() == hwnd
+    except Exception:
+        return False
+
+
+def _send_input_key(vk_code: int, down: bool) -> bool:
+    user32 = ctypes.windll.user32
+    scancode = user32.MapVirtualKeyW(vk_code, 0) & 0xFFFF
+    flags = 0x0008  # KEYEVENTF_SCANCODE
+    if not down:
+        flags |= 0x0002  # KEYEVENTF_KEYUP
+    inp = _INPUT(
+        type=1,  # INPUT_KEYBOARD
+        union=_INPUT_UNION(
+            ki=_KEYBDINPUT(wVk=vk_code, wScan=scancode, dwFlags=flags, time=0, dwExtraInfo=0)
+        ),
+    )
+    return user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)) == 1
+
+
+def _send_input_mouse_relative(dx: int, dy: int, button: int, down: Optional[bool]) -> bool:
+    """Send pure relative mouse motion/clicks (no SetCursorPos, no clamping) for 360 look."""
+    user32 = ctypes.windll.user32
+    flags = 0x0001  # MOUSEEVENTF_MOVE (relative when MOUSEEVENTF_ABSOLUTE is omitted)
+    if down is not None:
+        if button == 1:
+            flags |= 0x0008 if down else 0x0010  # RIGHTDOWN / UP
+        else:
+            flags |= 0x0002 if down else 0x0004  # LEFTDOWN / UP
+    inp = _INPUT(
+        type=0,  # INPUT_MOUSE
+        union=_INPUT_UNION(
+            mi=_MOUSEINPUT(dx=int(dx), dy=int(dy), mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0)
+        ),
+    )
+    return user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)) == 1
+
+
+def inject_mouse_relative(
+    dx: int,
+    dy: int,
+    button: int,
+    down: Optional[bool],
+    hwnd: Optional[int] = None,
+) -> bool:
+    try:
+        focused = False
+        if hwnd:
+            focused = focus_game_window(hwnd)
+        _send_input_mouse_relative(dx, dy, button, down)
+        return focused
+    except Exception:
+        return False
+
+
+def mute_process_audio(pid: Optional[int], muted: bool = True) -> bool:
+    """Mute or unmute a specific game PID via Windows Core Audio (pycaw)."""
+    if not pid:
+        return False
+    try:
+        import comtypes  # type: ignore
+        from pycaw.pycaw import AudioUtilities  # type: ignore
+
+        comtypes.CoInitialize()
+        try:
+            sessions = AudioUtilities.GetAllSessions()
+            changed = False
+            for sess in sessions:
+                proc = sess.Process
+                if proc is not None and proc.pid == pid:
+                    sess.SimpleAudioVolume.SetMute(1 if muted else 0, None)
+                    changed = True
+            return changed
+        finally:
+            comtypes.CoUninitialize()
+    except Exception:
+        return False
+
+
+def find_virtual_audio_input(preferred: str = "CABLE-B Output") -> Optional[int]:
+    """Locate a virtual cable capture device so game audio streams to phone without headphones."""
+    try:
+        import sounddevice as sd  # type: ignore
+
+        for idx, dev in enumerate(sd.query_devices()):
+            if dev["max_input_channels"] >= 2 and preferred.lower() in dev["name"].lower():
+                return idx
+    except Exception:
+        pass
+    return None
+
+
+def _send_input_mouse(screen_x: int, screen_y: int, button: int, down: Optional[bool]) -> bool:
+    user32 = ctypes.windll.user32
+    SM_CXVIRTUALSCREEN = 78
+    SM_CYVIRTUALSCREEN = 79
+    SM_XVIRTUALSCREEN = 76
+    SM_YVIRTUALSCREEN = 77
+    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    vw = max(1, user32.GetSystemMetrics(SM_CXVIRTUALSCREEN) - 1)
+    vh = max(1, user32.GetSystemMetrics(SM_CYVIRTUALSCREEN) - 1)
+    abs_x = int(max(0, min(65535, ((screen_x - vx) * 65535) // vw)))
+    abs_y = int(max(0, min(65535, ((screen_y - vy) * 65535) // vh)))
+
+    flags = 0x0001 | 0x8000 | 0x4000  # MOVE | ABSOLUTE | VIRTUALDESK
+    if down is not None:
+        if button == 1:
+            flags |= 0x0008 if down else 0x0010  # RIGHTDOWN / UP
+        else:
+            flags |= 0x0002 if down else 0x0004  # LEFTDOWN / UP
+
+    user32.SetCursorPos(screen_x, screen_y)
+    inp = _INPUT(
+        type=0,  # INPUT_MOUSE
+        union=_INPUT_UNION(
+            mi=_MOUSEINPUT(dx=abs_x, dy=abs_y, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0)
+        ),
+    )
+    return user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)) == 1
+
+
+def inject_key(vk_code: int, down: bool, hwnd: Optional[int] = None, use_send_input: bool = True) -> bool:
     try:
         user32 = ctypes.windll.user32
         scancode = user32.MapVirtualKeyW(vk_code, 0) & 0xFF
+        focused = False
+        if hwnd and use_send_input:
+            focused = focus_game_window(hwnd)
+            _send_input_key(vk_code, down)
+            return focused
         if hwnd:
             WM_KEYDOWN = 0x0100
             WM_KEYUP = 0x0101
-            # Full lParam with repeat count + hardware scan code so Unity/DirectInput accept it.
             lparam = 1 | (scancode << 16)
             if not down:
                 lparam |= (1 << 30) | (1 << 31)
@@ -287,11 +497,11 @@ def inject_key(vk_code: int, down: bool, hwnd: Optional[int] = None) -> None:
             if down and vk_code in (0x0D, 0x20):
                 WM_CHAR = 0x0102
                 user32.PostMessageW(hwnd, WM_CHAR, vk_code, lparam)
-            return
-        flags = 0 if down else 0x0002  # KEYEVENTF_KEYUP
-        user32.keybd_event(vk_code, scancode, flags, 0)
+            return False
+        _send_input_key(vk_code, down)
+        return True
     except Exception:
-        pass
+        return False
 
 
 def inject_mouse(
@@ -301,11 +511,18 @@ def inject_mouse(
     down: Optional[bool],
     region: Optional[tuple[int, int, int, int]],
     hwnd: Optional[int] = None,
-) -> None:
+    use_send_input: bool = True,
+) -> bool:
     try:
         user32 = ctypes.windll.user32
         nx = max(0.0, min(1.0, norm_x))
         ny = max(0.0, min(1.0, norm_y))
+
+        # Compute exact client-area origin and size in screen coordinates.
+        screen_x: Optional[int] = None
+        screen_y: Optional[int] = None
+        cx = 0
+        cy = 0
         if hwnd:
             try:
                 import win32gui  # type: ignore
@@ -313,44 +530,62 @@ def inject_mouse(
                 _, _, cw, ch = win32gui.GetClientRect(hwnd)
                 cx = int(nx * max(1, cw - 1))
                 cy = int(ny * max(1, ch - 1))
+                ox, oy = win32gui.ClientToScreen(hwnd, (0, 0))
+                screen_x = ox + cx
+                screen_y = oy + cy
             except Exception:
-                if region:
-                    l, t, r, b = region
-                    cx = int(nx * max(1, r - l - 1))
-                    cy = int(ny * max(1, b - t - 1))
-                else:
-                    cx, cy = 0, 0
+                pass
+
+        if screen_x is None or screen_y is None:
+            if region:
+                l, t, r, b = region
+                screen_x = int(l + nx * (r - l))
+                screen_y = int(t + ny * (b - t))
+                cx = screen_x - l
+                cy = screen_y - t
+            else:
+                w = user32.GetSystemMetrics(0)
+                h = user32.GetSystemMetrics(1)
+                screen_x = int(nx * w)
+                screen_y = int(ny * h)
+
+        if hwnd and use_send_input:
+            HWND_BOTTOM = 1
+            HWND_NOTOPMOST = -2
+            HWND_TOPMOST = -1
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_SHOWWINDOW = 0x0040
+            SWP_NOACTIVATE = 0x0010
+            # Briefly raise the invisible (alpha=1) game window above desktop windows so
+            # real SendInput hits Unity.InputSystem instead of whatever PC app sits beneath it.
+            user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+            focused = focus_game_window(hwnd)
+            _send_input_mouse(screen_x, screen_y, button, down)
+            if down is False:
+                user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                user32.SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            return focused
+
+        if hwnd:
             lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
             WM_MOUSEMOVE = 0x0200
             move_wparam = 0x0001 if (down and button == 0) else (0x0002 if (down and button == 1) else 0)
             user32.PostMessageW(hwnd, WM_MOUSEMOVE, move_wparam, lparam)
             if down is not None:
                 if button == 1:
-                    msg = 0x0204 if down else 0x0205  # WM_RBUTTONDOWN / UP
+                    msg = 0x0204 if down else 0x0205
                     wparam = 0x0002 if down else 0
                 else:
-                    msg = 0x0201 if down else 0x0202  # WM_LBUTTONDOWN / UP
+                    msg = 0x0201 if down else 0x0202
                     wparam = 0x0001 if down else 0
                 user32.PostMessageW(hwnd, msg, wparam, lparam)
-            return
-        if region:
-            l, t, r, b = region
-            x = int(l + nx * (r - l))
-            y = int(t + ny * (b - t))
-        else:
-            w = user32.GetSystemMetrics(0)
-            h = user32.GetSystemMetrics(1)
-            x = int(nx * w)
-            y = int(ny * h)
-        user32.SetCursorPos(x, y)
-        if down is not None:
-            if button == 1:
-                flag = 0x0008 if down else 0x0010  # RIGHTDOWN / RIGHTUP
-            else:
-                flag = 0x0002 if down else 0x0004  # LEFTDOWN / LEFTUP
-            user32.mouse_event(flag, 0, 0, 0, 0)
+            return False
+
+        _send_input_mouse(screen_x, screen_y, button, down)
+        return True
     except Exception:
-        pass
+        return False
 
 
 class GPUBridgeServer:
@@ -367,6 +602,9 @@ class GPUBridgeServer:
         hidden_window: bool = True,
         exit_on_disconnect: bool = False,
         disconnect_grace_seconds: float = 2.0,
+        audio_enabled: bool = True,
+        audio_device: str = "CABLE-B Output",
+        mute_pc_game: bool = False,
     ):
         self.host = host
         self.port = port
@@ -379,6 +617,9 @@ class GPUBridgeServer:
         self.hidden_window = hidden_window
         self.exit_on_disconnect = exit_on_disconnect
         self.disconnect_grace_seconds = max(0.1, disconnect_grace_seconds)
+        self.audio_enabled = audio_enabled
+        self.audio_device = audio_device
+        self.mute_pc_game = mute_pc_game
         self.gpu_info = detect_gpu_info()
         self.ips = get_host_ips()
         self._sock: Optional[socket.socket] = None
@@ -473,15 +714,20 @@ class GPUBridgeServer:
         return {"ok": True, "pid": self._game_proc.pid, "exe": target, "hidden": self.hidden_window}
 
     def _cloak_watcher(self, pid: int) -> None:
-        """Poll briefly during game startup to cloak the window immediately on creation."""
+        """Poll briefly during game startup to cloak the window (and mute PC audio if requested)."""
         deadline = time.time() + 15.0
+        muted = False
         while self._running and self._game_proc and self._game_proc.pid == pid and time.time() < deadline:
             win = find_game_window(pid)
             if win:
                 hwnd, _ = win
                 if hwnd not in self._cloaked_hwnds and cloak_game_window(hwnd):
                     self._cloaked_hwnds.add(hwnd)
-                    print(f"[GPUBridge] Cloaked game window hwnd={hwnd} (phone-only mode).")
+                    print(f"[GPUBridge] Cloaked game window hwnd={hwnd} (phone-only mode).", flush=True)
+            if self.mute_pc_game and not muted:
+                if mute_process_audio(pid, True):
+                    muted = True
+                    print(f"[GPUBridge] Muted game PID {pid} on PC headphones.", flush=True)
             time.sleep(0.05)
 
     def stop_game(self) -> None:
@@ -579,8 +825,43 @@ class GPUBridgeServer:
                 if elapsed < interval:
                     time.sleep(interval - elapsed)
 
+        def audio_loop() -> None:
+            if not (self.capture_enabled and self.audio_enabled):
+                return
+            sample_rate = 48000
+            channels = 2
+            blocksize = 960  # 20ms chunks
+            try:
+                import sounddevice as sd  # type: ignore
+
+                dev_idx = find_virtual_audio_input(self.audio_device)
+                if dev_idx is None:
+                    print(f"[GPUBridge] Audio device '{self.audio_device}' not found; skipping virtual cable stream.", flush=True)
+                    return
+
+                print(f"[GPUBridge] Streaming audio from device #{dev_idx} ({self.audio_device}) @ {sample_rate}Hz stereo", flush=True)
+                with sd.InputStream(
+                    device=dev_idx,
+                    samplerate=sample_rate,
+                    channels=channels,
+                    dtype="int16",
+                    blocksize=blocksize,
+                ) as stream:
+                    while alive.is_set() and self._running:
+                        if not streaming.is_set():
+                            time.sleep(0.05)
+                            continue
+                        pcm, _ = stream.read(blocksize)
+                        hdr = struct.pack("!IH", sample_rate, channels)
+                        if not safe_send(MSG_AUDIO, hdr + pcm.tobytes()):
+                            break
+            except Exception as exc:
+                print(f"[GPUBridge] Audio stream stopped: {exc}", flush=True)
+
         stream_thread = threading.Thread(target=frame_loop, daemon=True)
         stream_thread.start()
+        audio_thread = threading.Thread(target=audio_loop, daemon=True)
+        audio_thread.start()
 
         try:
             while self._running:
@@ -620,29 +901,48 @@ class GPUBridgeServer:
                 elif msg_type == MSG_INPUT_KEY:
                     req = json.loads(payload.decode("utf-8"))
                     win = find_game_window(self._game_proc.pid if self._game_proc else None)
-                    hwnd = win[0] if (win and self.hidden_window) else None
+                    hwnd = win[0] if win else None
                     vk = int(req.get("vk", 0))
                     down = bool(req.get("down", False))
-                    print(f"[GPUBridge] Key vk=0x{vk:02X} down={down} hwnd={hwnd}")
-                    inject_key(vk, down, hwnd=hwnd)
+                    focused = inject_key(vk, down, hwnd=hwnd, use_send_input=True)
+                    print(f"[GPUBridge] SendInput Key vk=0x{vk:02X} down={down} hwnd={hwnd} focused={focused}", flush=True)
                 elif msg_type == MSG_INPUT_MOUSE:
                     req = json.loads(payload.decode("utf-8"))
                     win = find_game_window(self._game_proc.pid if self._game_proc else None)
                     rect = win[1] if win else None
-                    hwnd = win[0] if (win and self.hidden_window) else None
-                    if req.get("down") is not None:
-                        print(
-                            f"[GPUBridge] Mouse ({req.get('x', 0.5):.2f}, {req.get('y', 0.5):.2f}) "
-                            f"btn={req.get('button', 0)} down={req.get('down')} hwnd={hwnd}"
+                    hwnd = win[0] if win else None
+                    if req.get("relative"):
+                        dx = int(req.get("dx", 0))
+                        dy = int(req.get("dy", 0))
+                        focused = inject_mouse_relative(
+                            dx,
+                            dy,
+                            int(req.get("button", 0)),
+                            req.get("down"),
+                            hwnd=hwnd,
                         )
-                    inject_mouse(
-                        float(req.get("x", 0.5)),
-                        float(req.get("y", 0.5)),
-                        int(req.get("button", 0)),
-                        req.get("down"),
-                        rect,
-                        hwnd=hwnd,
-                    )
+                        if req.get("down") is not None:
+                            print(
+                                f"[GPUBridge] RelMouse btn={req.get('button', 0)} down={req.get('down')} "
+                                f"hwnd={hwnd} focused={focused}",
+                                flush=True,
+                            )
+                    else:
+                        focused = inject_mouse(
+                            float(req.get("x", 0.5)),
+                            float(req.get("y", 0.5)),
+                            int(req.get("button", 0)),
+                            req.get("down"),
+                            rect,
+                            hwnd=hwnd,
+                            use_send_input=True,
+                        )
+                        if req.get("down") is not None:
+                            print(
+                                f"[GPUBridge] SendInput Mouse ({req.get('x', 0.5):.2f}, {req.get('y', 0.5):.2f}) "
+                                f"btn={req.get('button', 0)} down={req.get('down')} hwnd={hwnd} focused={focused}",
+                                flush=True,
+                            )
                 elif msg_type == MSG_GPU_CMD_BATCH:
                     t0 = time.perf_counter()
                     req = json.loads(payload.decode("utf-8")) if payload else {}
@@ -680,6 +980,9 @@ def main() -> None:
     parser.add_argument("--quality", type=int, default=70)
     parser.add_argument("--visible", action="store_true", help="Show the game window visibly on the PC desktop instead of cloaking it")
     parser.add_argument("--exit-on-disconnect", action="store_true", help="Stop the game and shut down the bridge automatically after the phone disconnects")
+    parser.add_argument("--audio-device", default="CABLE-B Output", help="Virtual cable input device to stream game audio to the phone")
+    parser.add_argument("--no-audio", action="store_true", help="Disable audio streaming")
+    parser.add_argument("--mute-pc-game", action="store_true", help="Mute the game process in Windows Core Audio (headphones)")
     args = parser.parse_args()
 
     srv = GPUBridgeServer(
@@ -692,6 +995,9 @@ def main() -> None:
         quality=args.quality,
         hidden_window=not args.visible,
         exit_on_disconnect=args.exit_on_disconnect,
+        audio_enabled=not args.no_audio,
+        audio_device=args.audio_device,
+        mute_pc_game=args.mute_pc_game,
     )
     srv.start_background()
     print(f"[GPUBridge] Listening on {srv.ips['lanIP']}:{srv.port} (Tailscale: {srv.ips['tailscaleIP'] or 'n/a'})", flush=True)

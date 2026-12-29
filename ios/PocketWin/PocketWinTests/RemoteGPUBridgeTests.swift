@@ -101,4 +101,17 @@ final class RemoteGPUBridgeTests: XCTestCase {
         let resp = PWK1WakeCodec.decodeWakeResponse(respData)
         XCTAssertEqual(resp, WakeResponse(ok: true, started: true, alreadyRunning: nil, port: 9777, error: nil))
     }
+
+    func testDecodeAudioChunkHandlesUnalignedSlices() {
+        var backing = Data([0x55]) // 1-byte misalignment
+        backing.append(contentsOf: withUnsafeBytes(of: UInt32(48000).bigEndian) { Array($0) })
+        backing.append(contentsOf: withUnsafeBytes(of: UInt16(2).bigEndian) { Array($0) })
+        backing.append(contentsOf: [0x01, 0x02, 0x03, 0x04])
+
+        let chunk = PWG1Packet.decodeAudioChunk(backing[1..<backing.endIndex])
+        XCTAssertNotNil(chunk)
+        XCTAssertEqual(chunk?.sampleRate, 48000)
+        XCTAssertEqual(chunk?.channels, 2)
+        XCTAssertEqual(chunk?.pcm, Data([0x01, 0x02, 0x03, 0x04]))
+    }
 }

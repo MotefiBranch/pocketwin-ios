@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Network
 import SwiftUI
@@ -11,6 +12,7 @@ enum PWG1MessageType: UInt8 {
     case stopGame = 0x11
     case status = 0x12
     case frame = 0x20
+    case audio = 0x21
     case inputKey = 0x30
     case inputMouse = 0x31
     case gpuCmdBatch = 0x40
@@ -55,6 +57,20 @@ enum PWG1Packet {
             | UInt32(payload[base + 7])
         let jpeg = Data(payload[(base + 8)..<payload.endIndex])
         return (timestamp, Float(bitPattern: gpuMsBits), jpeg)
+    }
+
+    static func decodeAudioChunk(_ payload: Data) -> (sampleRate: Int, channels: Int, pcm: Data)? {
+        guard payload.count > 6 else { return nil }
+        let base = payload.startIndex
+        let sampleRate = Int(
+            (UInt32(payload[base]) << 24)
+                | (UInt32(payload[base + 1]) << 16)
+                | (UInt32(payload[base + 2]) << 8)
+                | UInt32(payload[base + 3])
+        )
+        let channels = Int((UInt16(payload[base + 4]) << 8) | UInt16(payload[base + 5]))
+        guard sampleRate >= 8000, sampleRate <= 192000, channels >= 1, channels <= 2 else { return nil }
+        return (sampleRate, channels, Data(payload[(base + 6)..<payload.endIndex]))
     }
 
     enum PopResult {
@@ -191,6 +207,10 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
     private var receiveBuffer = Data()
     private var isStopping = false
     private var attemptedAutoWake = false
+    private var lastMouseRelative = false
+    private var audioEngine: AVAudioEngine?
+    private var audioPlayer: AVAudioPlayerNode?
+    private var audioFormat: AVAudioFormat?
 
     var displayView: AnyView {
         AnyView(RemoteGPUBridgeDisplayView(backend: self))
@@ -335,6 +355,7 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
 
     func stop() async {
         isStopping = true
+        stopAudio()
         sendPacket(type: .stopGame, payload: Data())
         connection?.cancel()
         connection = nil
@@ -352,14 +373,15 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
     }
 
     func sendMouseMove(dx: Int, dy: Int) {
-        cursorX = max(0.0, min(1.0, cursorX + Double(dx) / 1280.0))
-        cursorY = max(0.0, min(1.0, cursorY + Double(dy) / 720.0))
-        if let data = try? JSONSerialization.data(withJSONObject: ["x": cursorX, "y": cursorY, "button": 0]) {
+        // True relative delta (no clamping, no absolute SetCursorPos) for infinite 360 camera look.
+        lastMouseRelative = true
+        if let data = try? JSONSerialization.data(withJSONObject: ["dx": dx, "dy": dy, "relative": true, "button": 0]) {
             sendPacket(type: .inputMouse, payload: data)
         }
     }
 
     func sendMouseAbsolute(normX: Double, normY: Double) {
+        lastMouseRelative = false
         cursorX = max(0.0, min(1.0, normX))
         cursorY = max(0.0, min(1.0, normY))
         if let data = try? JSONSerialization.data(withJSONObject: ["x": cursorX, "y": cursorY, "button": 0]) {
@@ -368,9 +390,76 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
     }
 
     func sendMouseButton(button: Int, down: Bool) {
-        if let data = try? JSONSerialization.data(withJSONObject: ["x": cursorX, "y": cursorY, "button": button, "down": down]) {
+        let payload: [String: Any] = lastMouseRelative
+            ? ["relative": true, "dx": 0, "dy": 0, "button": button, "down": down]
+            : ["x": cursorX, "y": cursorY, "button": button, "down": down]
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
             sendPacket(type: .inputMouse, payload: data)
         }
+    }
+
+    private func ensureAudioStarted(sampleRate: Int, channels: Int) {
+        if let fmt = audioFormat, Int(fmt.sampleRate) == sampleRate, Int(fmt.channelCount) == channels,
+           audioEngine?.isRunning == true {
+            return
+        }
+        stopAudio()
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .gameChat, options: [.mixWithOthers])
+            try session.setActive(true)
+            let engine = AVAudioEngine()
+            let player = AVAudioPlayerNode()
+            guard let format = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: Double(sampleRate),
+                channels: AVAudioChannelCount(channels),
+                interleaved: false
+            ) else { return }
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: format)
+            try engine.start()
+            player.play()
+            audioEngine = engine
+            audioPlayer = player
+            audioFormat = format
+            appendLog("[GPUBridge] Audio playback started (\(sampleRate) Hz, \(channels)ch).")
+        } catch {
+            appendLog("[GPUBridge] Audio init failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func playAudioChunk(_ chunk: (sampleRate: Int, channels: Int, pcm: Data)) {
+        ensureAudioStarted(sampleRate: chunk.sampleRate, channels: chunk.channels)
+        guard let player = audioPlayer, let format = audioFormat else { return }
+        let bytesPerFrame = chunk.channels * MemoryLayout<Int16>.size
+        let frameCount = chunk.pcm.count / max(1, bytesPerFrame)
+        guard frameCount > 0,
+              let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount)) else { return }
+        buf.frameLength = AVAudioFrameCount(frameCount)
+        guard let floatData = buf.floatChannelData else { return }
+        let scale: Float = 1.0 / 32768.0
+        chunk.pcm.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for f in 0..<frameCount {
+                for c in 0..<chunk.channels {
+                    let off = (f * chunk.channels + c) * 2
+                    let lo = UInt16(base[off])
+                    let hi = UInt16(base[off + 1]) << 8
+                    let sample = Int16(bitPattern: lo | hi)
+                    floatData[c][f] = Float(sample) * scale
+                }
+            }
+        }
+        player.scheduleBuffer(buf, completionHandler: nil)
+    }
+
+    private func stopAudio() {
+        audioPlayer?.stop()
+        audioEngine?.stop()
+        audioPlayer = nil
+        audioEngine = nil
+        audioFormat = nil
     }
 
     private func sendPacket(type: PWG1MessageType, payload: Data) {
@@ -430,6 +519,9 @@ final class RemoteGPUBridgeBackend: ObservableObject, VMBackend {
             if let img = UIImage(data: frame.jpeg) {
                 currentFrame = img
             }
+        case .audio:
+            guard let chunk = PWG1Packet.decodeAudioChunk(payload) else { return }
+            playAudioChunk(chunk)
         case .error:
             let msg = String(data: payload, encoding: .utf8) ?? "Unknown bridge error"
             appendLog("[GPUBridge] Server error: \(msg)")
