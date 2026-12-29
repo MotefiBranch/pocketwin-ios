@@ -42,6 +42,11 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.pocketwin.next.tests
+        # The app is named PocketWin.app on the home screen while the target
+        # (and Swift module) is PocketWinNext, so point the test host at the
+        # real product path explicitly instead of relying on XcodeGen defaults.
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/PocketWin.app/PocketWin"
+        BUNDLE_LOADER: "$(TEST_HOST)"
 
 schemes:
   PocketWinNext:
