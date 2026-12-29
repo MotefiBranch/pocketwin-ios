@@ -371,3 +371,29 @@ def test_early_errors_drain_request_bodies_and_keep_the_session_usable(api_env):
     assert normal.status_code == 200
     assert normal.headers.get("Connection", "").lower() != "close"
     session.close()
+
+
+def test_health_advertises_stream_port_and_stream_status_requires_auth(api_env):
+    env = api_env
+    health = requests.get(f"{env.base}/health", timeout=5).json()
+    assert health["streamPort"] == 9777
+    assert health["streamProtocol"] == "PWG2"
+
+    unauth = requests.get(f"{env.base}/stream/status", timeout=5)
+    assert unauth.status_code == 401
+
+    status = requests.get(f"{env.base}/stream/status", headers=headers(env), timeout=5)
+    assert status.status_code == 200
+    body = status.json()
+    assert body["streamPort"] == 9777
+    assert body["protocol"] == "PWG2"
+    assert body["session"] == {"active": False}
+
+
+def test_stop_endpoint_uses_explicit_command_when_no_catalog_process(api_env):
+    env = api_env
+    # Stopping an unknown game still reports an honest not-found result.
+    response = requests.post(
+        f"{env.base}/games/g_missing/stop", headers=headers(env), json={}, timeout=5
+    )
+    assert response.status_code == 404

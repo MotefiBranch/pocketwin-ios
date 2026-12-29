@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 import Network
 import UIKit
@@ -12,13 +13,14 @@ struct StreamEndpoint {
 enum StreamState: Equatable {
     case idle
     case connecting
+    case waiting
     case streaming
-    case stopped
+    case stopped(String)
     case failed(String)
 
     var isLive: Bool {
         switch self {
-        case .connecting, .streaming: return true
+        case .connecting, .waiting, .streaming: return true
         default: return false
         }
     }
@@ -27,8 +29,9 @@ enum StreamState: Equatable {
         switch self {
         case .idle: return "Idle"
         case .connecting: return "Connecting…"
+        case .waiting: return "Waiting"
         case .streaming: return "Live"
-        case .stopped: return "Stopped"
+        case .stopped(let message): return message
         case .failed(let message): return message
         }
     }
@@ -87,12 +90,12 @@ final class StreamAudioPlayer {
                 }
             }
         }
-        player.scheduleBuffer(buffer, completionHandler: { [weak self] _ in
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
             self.lock.lock()
             self.pendingFrames = max(0, self.pendingFrames - frameCount)
             self.lock.unlock()
-        })
+        }
     }
 
     private func ensureStarted(sampleRate: Int, channels: Int) -> Bool {
@@ -150,15 +153,26 @@ final class StreamSession: ObservableObject {
     @Published private(set) var audioActive = false
     @Published private(set) var fpsEstimate = 0
 
+    private struct StartRequest {
+        let endpoint: StreamEndpoint
+        let gameID: String
+        let gameTitle: String
+        let size: CGSize
+        let fps: Int
+        let quality: Int
+        let audioEnabled: Bool
+    }
+
     private var connection: NWConnection?
     private let queue = DispatchQueue(label: "com.pocketwin.next.stream")
     private var received = Data()
     private var stopping = true
+    private var stopRequested = false
     private let audio = StreamAudioPlayer()
     private var connectTimeout: DispatchWorkItem?
     private var token = UUID()
     private var frameTimes: [TimeInterval] = []
-    private var lastFrameAt: TimeInterval = 0
+    private var lastRequest: StartRequest?
 
     var canSendInput: Bool {
         if case .streaming = state { return true }
@@ -170,15 +184,15 @@ final class StreamSession: ObservableObject {
     func start(
         endpoint: StreamEndpoint,
         gameID: String,
-        gameTitle: String,
-        width: Int = 1280,
-        height: Int = 720,
+        gameTitle: String = "",
+        size: CGSize = CGSize(width: 1280, height: 720),
         fps: Int = 30,
-        quality: Int = 70,
+        quality: Int = 72,
         audioEnabled: Bool = true
     ) {
         stop()
         stopping = false
+        stopRequested = false
         let newToken = UUID()
         token = newToken
         state = .connecting
@@ -188,11 +202,26 @@ final class StreamSession: ObservableObject {
         fpsEstimate = 0
         frameTimes = []
         received = Data()
+        lastRequest = StartRequest(
+            endpoint: endpoint,
+            gameID: gameID,
+            gameTitle: gameTitle,
+            size: size,
+            fps: fps,
+            quality: quality,
+            audioEnabled: audioEnabled
+        )
 
         guard let port = NWEndpoint.Port(rawValue: endpoint.port) else {
             fail("The stream port is not valid.")
             return
         }
+        let width = max(320, Int(size.width.rounded()))
+        let height = max(240, Int(size.height.rounded()))
+        let startupLine = gameTitle.isEmpty
+            ? "Starting the game on your PC…"
+            : "Starting \(gameTitle) on your PC…"
+
         let conn = NWConnection(host: NWEndpoint.Host(endpoint.host), port: port, using: .tcp)
         connection = conn
 
@@ -211,8 +240,8 @@ final class StreamSession: ObservableObject {
                 switch nwState {
                 case .ready:
                     self.connectTimeout?.cancel()
-                    self.state = .streaming
-                    self.statusLine = "Starting \(gameTitle) on your PC…"
+                    self.state = .waiting
+                    self.statusLine = startupLine
                     self.sendJSON(.hello, [
                         "token": endpoint.token,
                         "gameId": gameID,
@@ -224,11 +253,12 @@ final class StreamSession: ObservableObject {
                     ])
                     self.receiveNext(conn, expected: newToken)
                 case .waiting(let error):
+                    self.state = .waiting
                     self.statusLine = "Waiting for PC… \(error.localizedDescription)"
                 case .failed(let error):
                     self.fail(error.localizedDescription)
                 case .cancelled:
-                    if !self.stopping, self.token == newToken {
+                    if !self.stopping, self.token == newToken, !self.stopRequested {
                         self.fail("The stream connection closed.")
                     }
                 default:
@@ -239,23 +269,54 @@ final class StreamSession: ObservableObject {
         conn.start(queue: queue)
     }
 
+    /// Reconnect with the last endpoint/game, used by the Try again/Reconnect buttons.
+    func retry() {
+        guard let request = lastRequest else { return }
+        start(
+            endpoint: request.endpoint,
+            gameID: request.gameID,
+            gameTitle: request.gameTitle,
+            size: request.size,
+            fps: request.fps,
+            quality: request.quality,
+            audioEnabled: request.audioEnabled
+        )
+    }
+
     /// Leave the stream; the PC keeps the game running for PC keyboard/mouse play.
     func disconnect() {
+        // A stop-game request is still in flight; let its completion stop the
+        // session so the packet has a chance to reach the PC.
+        if stopRequested { return }
         stop()
     }
 
     /// Ask the PC to stop the game and close the stream.
-    func stopRemoteGame() {
-        if state.isLive {
-            sendJSON(.stopGame, [:])
+    func stopGame() {
+        guard state.isLive, let conn = connection else {
+            stop()
+            return
         }
-        queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            Task { @MainActor in self?.stop() }
+        stopRequested = true
+        let sentToken = token
+        let packet = PWG2.encode(type: .stopGame, payload: Data("{}".utf8))
+        conn.send(content: packet, completion: .contentProcessed { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.token == sentToken, self.stopRequested else { return }
+                self.stop()
+            }
+        })
+        queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            Task { @MainActor in
+                guard let self, self.token == sentToken, self.stopRequested else { return }
+                self.stop()
+            }
         }
     }
 
     private func stop() {
         stopping = true
+        stopRequested = false
         token = UUID()
         connectTimeout?.cancel()
         connectTimeout = nil
@@ -266,14 +327,31 @@ final class StreamSession: ObservableObject {
         image = nil
         received = Data()
         if state != .idle {
-            state = .stopped
+            state = .stopped("Stream stopped.")
             statusLine = "Stream stopped."
         }
+    }
+
+    /// The PC ended the session on its own (game stopped or exited). The
+    /// connection is closed here; no error is shown because this is expected.
+    private func finish(_ message: String) {
+        stopping = true
+        stopRequested = false
+        token = UUID()
+        connectTimeout?.cancel()
+        connectTimeout = nil
+        connection?.cancel()
+        connection = nil
+        audio.stop()
+        audioActive = false
+        state = .stopped(message)
+        statusLine = message
     }
 
     private func fail(_ message: String) {
         guard !stopping else { return }
         stopping = true
+        stopRequested = false
         token = UUID()
         connectTimeout?.cancel()
         connectTimeout = nil
@@ -300,10 +378,11 @@ final class StreamSession: ObservableObject {
                     return
                 }
                 if isComplete {
-                    if self.state == .streaming {
-                        self.statusLine = "The PC closed the stream."
+                    if self.stopRequested {
+                        self.stop()
+                    } else if self.state == .streaming || self.state == .waiting {
                         self.stopping = true
-                        self.state = .stopped
+                        self.state = .stopped("The PC closed the stream.")
                     } else {
                         self.fail("The PC closed the connection.")
                     }
@@ -334,15 +413,14 @@ final class StreamSession: ObservableObject {
     private func handle(_ type: PWG2MessageType, _ payload: Data) {
         switch type {
         case .frame:
-            guard let frame = PWG2Frame(payload: payload) else { return }
-            image = frame.image
+            guard let frame = PWG2Frame(payload: payload), let frameImage = frame.image else { return }
+            image = frameImage
             state = .streaming
             statusLine = ""
-            let now = CACurrentMediaTime()
+            let now = Date().timeIntervalSinceReferenceDate
             frameTimes.append(now)
             frameTimes.removeAll { now - $0 > 1.5 }
             fpsEstimate = Int((Double(frameTimes.count) / 1.5).rounded())
-            lastFrameAt = now
 
         case .audio:
             guard let chunk = PWG2AudioChunk(payload: payload) else { return }
@@ -356,16 +434,16 @@ final class StreamSession: ObservableObject {
             switch statusState {
             case "streaming":
                 let title = object["title"] as? String ?? ""
-                let cw = object["clientWidth"] as? Int ?? 0
-                let ch = object["clientHeight"] as? Int ?? 0
+                let cw = (object["clientWidth"] as? NSNumber)?.intValue ?? 0
+                let ch = (object["clientHeight"] as? NSNumber)?.intValue ?? 0
                 infoLine = cw > 0 && ch > 0 ? "\(title) · \(cw)×\(ch)" : title
                 if image == nil { statusLine = "Capturing \(title)…" }
             case "stopped":
-                statusLine = object["reason"] as? String == "stopped by phone"
-                    ? "Game stopped."
-                    : "Stream session ended."
+                let reason = object["reason"] as? String ?? ""
+                let message = reason == "stopped by phone" ? "Game stopped." : "Stream session ended."
+                finish(message)
             case "game_exited":
-                statusLine = "The game exited on your PC."
+                finish("The game exited on your PC.")
             case "error":
                 statusLine = object["message"] as? String ?? "Capture error on the PC."
             default:
@@ -403,20 +481,15 @@ final class StreamSession: ObservableObject {
 
     // MARK: - Input
 
-    func key(_ vk: UInt16, down: Bool) {
+    func sendKey(vk: UInt16, down: Bool) {
         sendJSON(.inputKey, ["vk": Int(vk), "down": down])
     }
 
-    func keyTap(_ vk: UInt16) {
-        key(vk, down: true)
-        key(vk, down: false)
-    }
-
-    func moveAbsolute(x: Double, y: Double) {
+    func movePointer(x: Double, y: Double) {
         sendJSON(.inputMouse, ["x": clamp01(x), "y": clamp01(y)])
     }
 
-    func buttonAbsolute(button: Int, down: Bool, x: Double, y: Double) {
+    func clickPointer(x: Double, y: Double, button: Int, down: Bool) {
         sendJSON(.inputMouse, [
             "x": clamp01(x), "y": clamp01(y), "button": button, "down": down
         ])
@@ -426,13 +499,11 @@ final class StreamSession: ObservableObject {
         sendJSON(.inputMouse, ["relative": true, "dx": dx, "dy": dy])
     }
 
-    func buttonRelative(button: Int, down: Bool) {
-        sendJSON(.inputMouse, [
-            "relative": true, "dx": 0, "dy": 0, "button": button, "down": down
-        ])
+    func sendMouse(_ object: [String: Any]) {
+        sendJSON(.inputMouse, object)
     }
 
-    func wheel(_ delta: Int) {
+    func sendWheel(_ delta: Int) {
         sendJSON(.inputMouse, ["wheel": delta])
     }
 

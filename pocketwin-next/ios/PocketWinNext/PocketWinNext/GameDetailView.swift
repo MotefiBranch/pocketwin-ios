@@ -252,21 +252,6 @@ struct GameDetailView: View {
         }
     }
 
-    private func beginPlay() {
-        guard app.isOnline else {
-            app.play(game)
-            return
-        }
-        guard let endpoint = app.streamEndpoint else {
-            app.playAlert = PlayAlert(
-                title: "Stream unavailable",
-                message: "Reconnect to your PC bridge so PocketWin can find the game stream port."
-            )
-            return
-        }
-        streamTarget = StreamTarget(game: game, endpoint: endpoint)
-    }
-
     // MARK: - Metadata content
 
     @ViewBuilder

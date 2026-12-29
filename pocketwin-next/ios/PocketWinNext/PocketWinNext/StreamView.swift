@@ -43,7 +43,6 @@ struct StreamView: View {
     @State private var lastTypedCount = 0
     @State private var showKeyboard = false
     @FocusState private var keyboardFocused: Bool
-    @State private var hudVisible = true
 
     var body: some View {
         ZStack {
@@ -400,8 +399,10 @@ struct StreamView: View {
     private func handleTypedText(_ value: String) {
         if value.count < lastTypedCount {
             tapKey(VirtualKeys.backspace)
-        } else if value.count > lastTypedCount, let added = value.last {
-            tapKey(VirtualKeys.space == 0x20 && added == " " ? VirtualKeys.space : (VirtualKeys.vk(for: added) ?? 0))
+        } else if value.count == lastTypedCount + 1, let added = value.last {
+            if let vk = VirtualKeys.vk(for: added) {
+                tapKey(vk)
+            }
         }
         lastTypedCount = value.count
         if value.count >= 32 {
