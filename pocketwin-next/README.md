@@ -22,8 +22,8 @@ and run independently.
 | Manual match overrides, alternative candidates, validation | Done |
 | Non-blocking metadata for the phone, stale-while-refresh, last-good-page retention | Done |
 | Fresh iOS app: setup, cover library, detail page, description Read more, genres/tags, gallery viewer, sources, manual match, settings | Done |
-| PWG2 game stream: launch-by-ID session, client-area capture, phone stream screen, pause/stop | Done in code; real-device test pending |
-| Phone input: pointer, click, wheel, look mode, keyboard text, release on every exit path | Done in code; gate test on the real Windows build pending |
+| PWG2 game stream: launch-by-ID session, client-area capture, phone stream screen, pause/stop | Backend smoke-tested on Windows with *Post Nut Calamity* (1280×720, 30 fps, disconnect keeps game, Stop Game stops it); real-phone test pending |
+| Phone input: pointer, click, wheel, look mode, keyboard text, release on every exit path | Done in code and accepted by a live Windows session; physical PC mouse/keyboard + phone-IPC gate test pending |
 | Audio: PWG2 PCM chunks with bounded phone jitter buffer (max 350 ms lead) | Done in code; per-app routing not started (no device swap yet) |
 | Custom touch layouts: per-game profiles, editor, presets, import/export | Not started — fixed default layout in the stream screen for now |
 
@@ -273,6 +273,18 @@ identity, launch-by-ID, API auth and the end-to-end HTTP metadata/image flow.
 Streaming tests cover the PWG2 wire format, hello/auth rejection, frame and
 audio delivery, input validation, held-key release on disconnect/stop/exit,
 single-session exclusivity and the Linux/macOS-safe fallback backend.
+
+The real Windows gate smoke test is run manually with a live game:
+
+```powershell
+cd pocketwin-next\bridge
+python tools\windows_gate.py --game "Post Nut Calamity"
+```
+
+It launches through the real catalog/session path, waits for the game window,
+checks status/frame delivery at the game's actual client size, injects pointer,
+click, key, wheel and release-all packets, disconnects and confirms the game
+keeps running for PC play, then reconnects and stops it with `STOP_GAME`.
 
 iOS unit tests (`PocketWinNextTests`) cover endpoint normalisation, metadata
 decoding/fallback rules and Keychain round-trip. They need macOS/Xcode to run
