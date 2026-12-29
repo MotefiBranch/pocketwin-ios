@@ -67,6 +67,8 @@ class SessionBackend(Protocol):
 
     def input_sink(self) -> InputSink: ...
 
+    def set_input_lock(self, locked: bool) -> None: ...
+
     def close(self) -> None: ...
 
 
@@ -339,6 +341,11 @@ class StreamSession:
                 self._router.handle_mouse(data)
             elif msg_type == MessageType.RELEASE_ALL:
                 self._router.release_all()
+            elif msg_type == MessageType.INPUT_LOCK:
+                locked = data.get("locked")
+                if not isinstance(locked, bool):
+                    raise InputError("locked must be a boolean")
+                self.set_input_lock(locked)
             else:
                 raise InputError("unsupported input packet")
         except InputError:
@@ -348,6 +355,12 @@ class StreamSession:
 
     def release_all_inputs(self) -> None:
         self._router.release_all()
+
+    def set_input_lock(self, locked: bool) -> None:
+        """Focus and clip the PC pointer to this game, or release it."""
+        if self._closed:
+            return
+        self.backend.set_input_lock(bool(locked))
 
 
 class SessionManager:

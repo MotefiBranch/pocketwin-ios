@@ -411,4 +411,14 @@ final class PocketWinNextTests: XCTestCase {
         XCTAssertEqual(chunk.channels, 2)
         XCTAssertEqual(chunk.pcm, Data([1, 2, 3, 4]))
     }
+
+    func testInputLockProtocolAndDefaultState() {
+        XCTAssertEqual(PWG2MessageType.inputLock.rawValue, 0x33)
+        let session = StreamSession()
+        XCTAssertTrue(session.inputLocked)
+        session.setInputLocked(false)
+        XCTAssertFalse(session.inputLocked)
+        session.setInputLocked(true)
+        XCTAssertTrue(session.inputLocked)
+    }
 }

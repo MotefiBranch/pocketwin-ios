@@ -350,6 +350,7 @@ class StreamServer:
                 MessageType.INPUT_KEY,
                 MessageType.INPUT_MOUSE,
                 MessageType.RELEASE_ALL,
+                MessageType.INPUT_LOCK,
             }:
                 session.handle_input(msg_type, payload)
                 return

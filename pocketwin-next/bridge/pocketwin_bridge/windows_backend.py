@@ -13,6 +13,13 @@ Design notes
   the PC mouse and phone touch drive the same cursor.
 * Keyboard events are injected with both virtual-key and scan codes so Unity
   and Raw Input games see them.
+* With ``input_lock=True`` (default) the session brings the game window to the
+  foreground and clips the real pointer to its client area before every phone
+  input, so a hidden game still receives clicks, keys and relative mouse
+  deltas. Unlocking releases the clip and returns focus to the window that was
+  foreground when the lock was taken (when it is still available); a hidden
+  game window is also made click-through (WS_EX_TRANSPARENT) while unlocked so
+  desktop clicks underneath it are not intercepted.
 * Nothing in this module swaps audio devices or grabs exclusive input.
 """
 
@@ -37,6 +44,7 @@ if _IS_WINDOWS:
 
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
     _gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
     class _RECT(ctypes.Structure):
         _fields_ = [
@@ -114,6 +122,11 @@ if _IS_WINDOWS:
     _user32.EnumWindows.restype = wintypes.BOOL
     _user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
     _user32.SetWindowLongW.restype = wintypes.LONG
+    _user32.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    ]
+    _user32.SetWindowPos.restype = wintypes.BOOL
     _user32.SetLayeredWindowAttributes.argtypes = [
         wintypes.HWND, wintypes.DWORD, wintypes.BYTE, wintypes.DWORD,
     ]
@@ -124,6 +137,30 @@ if _IS_WINDOWS:
     _user32.GetDC.restype = wintypes.HDC
     _user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
     _user32.ReleaseDC.restype = ctypes.c_int
+    _user32.GetForegroundWindow.argtypes = []
+    _user32.GetForegroundWindow.restype = wintypes.HWND
+    _user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    _user32.SetForegroundWindow.restype = wintypes.BOOL
+    _user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    _user32.BringWindowToTop.restype = wintypes.BOOL
+    _user32.SetFocus.argtypes = [wintypes.HWND]
+    _user32.SetFocus.restype = wintypes.HWND
+    _user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    _user32.AttachThreadInput.restype = wintypes.BOOL
+    _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.ShowWindow.restype = wintypes.BOOL
+    _user32.GetClipCursor.argtypes = [ctypes.POINTER(_RECT)]
+    _user32.GetClipCursor.restype = wintypes.BOOL
+    _user32.ClipCursor.argtypes = [ctypes.POINTER(_RECT)]
+    _user32.ClipCursor.restype = wintypes.BOOL
+    _user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+    _user32.SetCursorPos.restype = wintypes.BOOL
+    _user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+    _user32.GetCursorPos.restype = wintypes.BOOL
+    _user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_void_p]
+    _user32.keybd_event.restype = None
+    _kernel32.GetCurrentThreadId.argtypes = []
+    _kernel32.GetCurrentThreadId.restype = wintypes.DWORD
     _gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
     _gdi32.CreateCompatibleDC.restype = wintypes.HDC
     _gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
@@ -182,9 +219,17 @@ SM_CYVIRTUALSCREEN = 79
 
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_TRANSPARENT = 0x00000020
 WS_EX_LAYERED = 0x00080000
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
 LWA_ALPHA = 0x00000002
 PW_RENDERFULLCONTENT = 0x00000002
+SW_RESTORE = 9
+VK_MENU = 0x12
 GW_OWNER = 4
 
 _EXTENDED_KEYS = {
@@ -263,6 +308,7 @@ class _WindowsInputSink:
 
     def key(self, vk: int, down: bool) -> None:
         with self._lock:
+            self._backend.prepare_input()
             inp = _INPUT()
             inp.type = INPUT_KEYBOARD
             flags = 0
@@ -283,6 +329,7 @@ class _WindowsInputSink:
         self, x: float, y: float, button: Optional[int], down: Optional[bool]
     ) -> None:
         with self._lock:
+            self._backend.prepare_input()
             hwnd = self._backend.bound_hwnd
             if hwnd:
                 width, height = _client_size(hwnd)
@@ -319,6 +366,7 @@ class _WindowsInputSink:
         self, dx: int, dy: int, button: Optional[int], down: Optional[bool]
     ) -> None:
         with self._lock:
+            self._backend.prepare_input()
             flags = MOUSEEVENTF_MOVE
             flags |= self._mouse_flags_for_button(button, down)
             inp = _INPUT()
@@ -328,6 +376,7 @@ class _WindowsInputSink:
 
     def wheel(self, delta: int) -> None:
         with self._lock:
+            self._backend.prepare_input()
             inp = _INPUT()
             inp.type = INPUT_MOUSE
             inp.union.mi = _MOUSEINPUT(0, 0, ctypes.c_ulong(int(delta) & 0xFFFFFFFF).value, MOUSEEVENTF_WHEEL, 0, 0)
@@ -337,13 +386,20 @@ class _WindowsInputSink:
 class WindowsBackend:
     backend_name = "windows-mss"
 
-    def __init__(self, hide_on_pc: bool = False) -> None:
+    def __init__(self, hide_on_pc: bool = False, lock_input: bool = False) -> None:
         if not _IS_WINDOWS:
             raise RuntimeError("WindowsBackend is only available on Windows")
         self._sink = _WindowsInputSink(self)
         self._lock = threading.RLock()
         self._bound_hwnd: Optional[int] = None
         self._hide_on_pc = bool(hide_on_pc)
+        # Input lock: bring the bound game to the foreground and clip the real
+        # pointer to its client area. The session turns this on/off from the
+        # phone's lock button; it is off unless requested so the PC desktop
+        # remains untouched for callers that never ask for a lock.
+        self._lock_input = bool(lock_input)
+        self._return_foreground: Optional[int] = None
+        self._clip_active = False
         # hwnd -> original GWL_EXSTYLE. Only windows whose style the bridge
         # changed are recorded, so restore always puts the game back exactly as
         # it was found.
@@ -363,8 +419,175 @@ class WindowsBackend:
     def hide_on_pc(self) -> bool:
         return self._hide_on_pc
 
+    @property
+    def input_lock_engaged(self) -> bool:
+        return self._bound_hwnd is not None and self._clip_active
+
     def input_sink(self):
         return self._sink
+
+    # --------------------------------------------------------------- input lock
+    def _set_foreground(self, hwnd: int) -> bool:
+        """Bring ``hwnd`` to the foreground using the AttachThreadInput dance."""
+        if not hwnd or not _user32.IsWindow(hwnd):
+            return False
+        if _user32.GetForegroundWindow() == hwnd:
+            return True
+        current_tid = _kernel32.GetCurrentThreadId()
+        foreground = _user32.GetForegroundWindow()
+        foreground_tid = (
+            _user32.GetWindowThreadProcessId(foreground, None) if foreground else 0
+        )
+        target_tid = _user32.GetWindowThreadProcessId(hwnd, None)
+        attached: list[int] = []
+        for tid in (foreground_tid, target_tid):
+            if tid and tid != current_tid and tid not in attached:
+                if _user32.AttachThreadInput(current_tid, tid, True):
+                    attached.append(tid)
+        try:
+            if _user32.IsIconic(hwnd):
+                _user32.ShowWindow(hwnd, SW_RESTORE)
+            else:
+                _user32.ShowWindow(hwnd, 5)  # SW_SHOW
+            ok = bool(_user32.SetForegroundWindow(hwnd))
+            _user32.BringWindowToTop(hwnd)
+            _user32.SetFocus(hwnd)
+        finally:
+            for tid in attached:
+                _user32.AttachThreadInput(current_tid, tid, False)
+        if not ok and _user32.GetForegroundWindow() != hwnd:
+            # Windows can refuse foreground changes from a background process;
+            # a synthetic Alt tap clears the foreground lock so the retry works.
+            _user32.keybd_event(VK_MENU, 0, 0, None)
+            _user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, None)
+            ok = bool(_user32.SetForegroundWindow(hwnd))
+            _user32.BringWindowToTop(hwnd)
+            _user32.SetFocus(hwnd)
+        return bool(ok) or _user32.GetForegroundWindow() == hwnd
+
+    def _apply_clip(self, hwnd: int) -> None:
+        width, height = _client_size(hwnd)
+        origin = _client_origin(hwnd)
+        if width <= 0 or height <= 0 or origin is None:
+            return
+        left, top = origin
+        rect = _RECT(left, top, left + width - 1, top + height - 1)
+        if _user32.ClipCursor(ctypes.byref(rect)):
+            self._clip_active = True
+
+    def _release_clip(self) -> bool:
+        was_active = self._clip_active
+        if was_active:
+            ok = _user32.ClipCursor(None)
+            self._clip_active = False
+            if self._bound_hwnd is not None:
+                # Free the real cursor to wherever it currently sits.
+                cursor = _POINT()
+                if _user32.GetCursorPos(ctypes.byref(cursor)):
+                    _user32.SetCursorPos(cursor.x, cursor.y)
+            log.info(
+                "Released pointer clip (ClipCursor ok=%s, error=%s)",
+                bool(ok),
+                ctypes.get_last_error(),
+            )
+        return was_active
+
+    def _find_other_window(self, exclude_hwnd: int) -> Optional[int]:
+        """Find a visible, non-minimized application window other than the game."""
+        exclude_pid = wintypes.DWORD(0)
+        _user32.GetWindowThreadProcessId(exclude_hwnd, ctypes.byref(exclude_pid))
+        candidate: Optional[int] = None
+
+        def callback(hwnd, _lparam):
+            nonlocal candidate
+            try:
+                if int(hwnd) == exclude_hwnd or not _user32.IsWindowVisible(hwnd):
+                    return True
+                if _user32.IsIconic(hwnd):
+                    return True
+                ex_style = _user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                if ex_style & WS_EX_TOOLWINDOW:
+                    return True
+                pid = wintypes.DWORD(0)
+                _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value == exclude_pid.value:
+                    return True
+                if not _window_title(hwnd):
+                    return True
+                width, height = _client_size(hwnd)
+                if width < 160 or height < 120:
+                    return True
+                candidate = int(hwnd)
+                return False
+            except Exception:
+                return True
+
+        proc = _ENUM_WINDOWS_PROC(callback)
+        _user32.EnumWindows(proc, 0)
+        return candidate
+
+    def _restore_foreground(self, exclude_hwnd: Optional[int] = None) -> None:
+        game_hwnd = exclude_hwnd or self._bound_hwnd
+        previous = self._return_foreground
+        self._return_foreground = None
+        if previous and previous != game_hwnd:
+            if (
+                _user32.IsWindow(previous)
+                and _user32.IsWindowVisible(previous)
+                and not _user32.IsIconic(previous)
+            ):
+                self._set_foreground(previous)
+                return
+        if game_hwnd and _user32.IsWindow(game_hwnd):
+            if _user32.GetForegroundWindow() == game_hwnd:
+                # No saved previous window (the game was already foreground when
+                # the lock engaged). Move focus to another visible app so the
+                # game stops capturing/clipping the pointer before we release it.
+                candidate = self._find_other_window(game_hwnd)
+                if candidate is not None:
+                    ok = self._set_foreground(candidate)
+                    log.info(
+                        "Restored focus away from game to hwnd=%s title=%r ok=%s fg=%s",
+                        candidate,
+                        _window_title(candidate),
+                        ok,
+                        _user32.GetForegroundWindow(),
+                    )
+                else:
+                    log.info("No other visible window to restore focus to")
+
+    def prepare_input(self) -> None:
+        """Re-assert the game foreground and pointer clip before phone input."""
+        with self._lock:
+            hwnd = self._bound_hwnd
+            if not self._lock_input or not hwnd:
+                return
+            if not _user32.IsWindow(hwnd):
+                return
+            if not _user32.IsWindowVisible(hwnd) or _user32.IsIconic(hwnd):
+                self._release_clip()
+                return
+            if self._return_foreground is None:
+                foreground = _user32.GetForegroundWindow()
+                if foreground and foreground != hwnd:
+                    self._return_foreground = int(foreground)
+            self._set_foreground(hwnd)
+            self._apply_clip(hwnd)
+
+    def set_input_lock(self, locked: bool) -> None:
+        with self._lock:
+            self._lock_input = bool(locked)
+            log.info("Input lock %s", "on" if self._lock_input else "off")
+            hwnd = self._bound_hwnd
+            if self._lock_input:
+                if hwnd:
+                    self._apply_hidden_style(hwnd)
+                self.prepare_input()
+            else:
+                self._restore_foreground()
+                self._release_clip()
+                if hwnd:
+                    self._apply_hidden_style(hwnd)
 
     # ------------------------------------------------------- hidden on desktop
     def _hide_window(self, hwnd: int) -> bool:
@@ -391,7 +614,28 @@ class WindowsBackend:
             _user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style)
             return False
         self._hidden_windows[hwnd] = ex_style
+        self._apply_hidden_style(hwnd)
         return True
+
+    def _apply_hidden_style(self, hwnd: int) -> None:
+        """Make a hidden game click-through while PC input is unlocked.
+
+        Locked: the alpha-1 window stays hit-testable so the clipped pointer
+        clicks the game. Unlocked: WS_EX_TRANSPARENT lets the desktop receive
+        clicks even underneath the invisible game rectangle.
+        """
+        original = self._hidden_windows.get(hwnd)
+        if original is None or not _user32.IsWindow(hwnd):
+            return
+        style = original | WS_EX_LAYERED
+        if not self._lock_input:
+            style |= WS_EX_TRANSPARENT
+        if int(_user32.GetWindowLongW(hwnd, GWL_EXSTYLE)) != style:
+            _user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+            _user32.SetWindowPos(
+                hwnd, None, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
 
     def _restore_window(self, hwnd: int) -> None:
         ex_style = self._hidden_windows.pop(hwnd, None)
@@ -458,15 +702,23 @@ class WindowsBackend:
     def bind(self, window: Optional[WindowInfo]) -> None:
         with self._lock:
             if self._bound_hwnd and (window is None or window.hwnd != self._bound_hwnd):
+                self._release_clip()
+                self._restore_foreground()
                 self._restore_window(self._bound_hwnd)
             self._bound_hwnd = window.hwnd if window is not None else None
-            if window is not None and self._hide_on_pc:
-                self._hide_window(window.hwnd)
+            if window is not None:
+                if self._hide_on_pc:
+                    self._hide_window(window.hwnd)
+                if self._lock_input:
+                    self.prepare_input()
 
     def unbind(self) -> None:
         with self._lock:
-            if self._bound_hwnd:
-                self._restore_window(self._bound_hwnd)
+            bound = self._bound_hwnd
+            self._restore_foreground(exclude_hwnd=bound)
+            if bound:
+                self._restore_window(bound)
+            self._release_clip()
             self._bound_hwnd = None
 
     # ----------------------------------------------------------------- capture
@@ -595,10 +847,13 @@ class WindowsBackend:
 
     def close(self) -> None:
         with self._lock:
-            if self._bound_hwnd:
-                self._restore_window(self._bound_hwnd)
+            bound = self._bound_hwnd
+            self._restore_foreground(exclude_hwnd=bound)
+            if bound:
+                self._restore_window(bound)
             for hwnd in list(self._hidden_windows):
                 self._restore_window(hwnd)
+            self._release_clip()
             self._bound_hwnd = None
             if self._sct is not None:
                 try:
@@ -661,8 +916,11 @@ class UnavailableBackend:
     def input_sink(self):
         return self._sink
 
+    def set_input_lock(self, locked: bool) -> None:
+        return None
 
-def create_backend(hide_on_pc: bool = False):
+
+def create_backend(hide_on_pc: bool = False, lock_input: bool = False):
     if _IS_WINDOWS:
-        return WindowsBackend(hide_on_pc=hide_on_pc)
+        return WindowsBackend(hide_on_pc=hide_on_pc, lock_input=lock_input)
     return UnavailableBackend()

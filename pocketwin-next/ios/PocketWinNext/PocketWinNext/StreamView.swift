@@ -40,7 +40,6 @@ struct StreamView: View {
     @StateObject private var stream = StreamSession()
     @StateObject private var editor: TouchProfileEditor
     private let profileStore: TouchProfileStore
-    @State private var relativeLook = false
     @State private var lastCursor = CGPoint(x: 0.5, y: 0.5)
     @State private var keyboardText = ""
     @State private var lastTypedCount = 0
@@ -78,7 +77,7 @@ struct StreamView: View {
             }
 
             TouchSurfaceView(
-                relative: relativeLook,
+                relative: false,
                 onAbsoluteMove: { x, y in
                     lastCursor = CGPoint(x: x, y: y)
                     stream.movePointer(x: Double(x), y: Double(y))
@@ -271,13 +270,13 @@ struct StreamView: View {
                     showKeyboard.toggle()
                     if !showKeyboard { keyboardFocused = false }
                 }
-                hudButton("scope", active: relativeLook) {
-                    // Switching modes releases held inputs so nothing sticks
-                    // while the pointer changes from absolute to relative.
+                hudButton("lock.fill", active: stream.inputLocked) {
+                    // Release anything held before changing which desktop
+                    // receives input, so no key/button sticks on the PC.
                     stream.releaseAllInputs()
-                    relativeLook.toggle()
+                    stream.setInputLocked(!stream.inputLocked)
                 }
-                .accessibilityLabel(relativeLook ? "Mouse look mode on" : "Mouse look mode off")
+                .accessibilityLabel(stream.inputLocked ? "Mouse and keyboard locked to game" : "Mouse and keyboard unlocked")
                 hudButton("slider.horizontal.3", active: false) {
                     beginEditing()
                 }
@@ -334,7 +333,7 @@ struct StreamView: View {
         case .waiting: return stream.statusLine
         case .streaming:
             let info = stream.infoLine.isEmpty ? "" : " · \(stream.infoLine)"
-            return "\(stream.fpsEstimate) fps\(info) · \(relativeLook ? "LOOK" : "POINTER")"
+            return "\(stream.fpsEstimate) fps\(info)"
         case .failed: return "Stream error"
         case .stopped: return "Stopped"
         case .idle: return "Idle"
@@ -345,10 +344,11 @@ struct StreamView: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.caption.weight(.bold))
+                .foregroundStyle(active ? Color.pwAccent : Color.white)
                 .frame(width: 40, height: 36)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(active ? Color.pwAccent.opacity(0.85) : Color.white.opacity(0.08))
+                        .fill(active ? Color.pwAccent.opacity(0.18) : Color.white.opacity(0.08))
                 )
         }
     }

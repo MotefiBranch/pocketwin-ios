@@ -41,6 +41,7 @@ class MessageType(IntEnum):
     INPUT_KEY = 0x30
     INPUT_MOUSE = 0x31
     RELEASE_ALL = 0x32
+    INPUT_LOCK = 0x33
     ERROR = 0x7F
 
 

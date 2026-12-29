@@ -110,6 +110,7 @@ class FakeBackend:
         self.window_present = True
         self.windows = []
         self.bindings = []
+        self.input_lock_calls: list[bool] = []
         self.unbinds = 0
         self.closed = False
         self.capture_calls = []
@@ -167,6 +168,9 @@ class FakeBackend:
 
     def input_sink(self):
         return self.sink
+
+    def set_input_lock(self, locked):
+        self.input_lock_calls.append(bool(locked))
 
     def close(self):
         self.closed = True

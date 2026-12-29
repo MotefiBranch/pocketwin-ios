@@ -12,6 +12,7 @@ enum PWG2MessageType: UInt8 {
     case inputKey = 0x30
     case inputMouse = 0x31
     case releaseAll = 0x32
+    case inputLock = 0x33
     case error = 0x7F
 }
 

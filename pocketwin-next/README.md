@@ -23,10 +23,11 @@ and run independently.
 | Non-blocking metadata for the phone, stale-while-refresh, last-good-page retention | Done |
 | Fresh iOS app: setup, cover library, detail page, description Read more, genres/tags, gallery viewer, sources, manual match, settings | Done |
 | PWG2 game stream: launch-by-ID session, client-area capture, phone stream screen, pause/stop | Backend smoke-tested on Windows with *Post Nut Calamity* (1280×720, 30 fps, disconnect keeps game, Stop Game stops it); real-phone test pending |
-| Phone input: pointer, click, wheel, look mode, keyboard text, release on every exit path | Done in code and accepted by a live Windows session; physical PC mouse/keyboard + phone-IPC gate test pending |
+| Phone input: pointer, click, wheel, look trackpad, keyboard text, lock mouse/keyboard to the game, release on every exit path | Done in code and accepted by a live Windows session; physical PC mouse/keyboard + phone-IPC gate test pending |
 | Audio: per-game process-tree routing to a virtual cable, native-format WASAPI capture, PWG2 PCM chunks, bounded phone jitter buffer (max 350 ms lead) | Verified on Windows with *Post Nut Calamity* via `windows_gate.py --audio` (44.1 kHz stereo, route and defaults restored); real-phone test pending |
 | Custom touch layouts: per-game profiles stored separately from the library, key/chord/mouse/wheel/D-pad/joystick/trackpad widgets, live layout editor with move/resize/opacity/undo/presets/export/import, and a *Post Nut Calamity* preset | Implemented; simulator/device test pending |
 | Hide the game on the PC while streaming: layered alpha-1 window + `PrintWindow` capture, restored on disconnect/close | Verified on Windows with *Post Nut Calamity* via `windows_gate.py --hide-on-pc` (streaming frames live, invisible on desktop, hit-testable, style restored); real-phone test pending |
+| Lock mouse & keyboard to the game: foreground + `ClipCursor` to the game client on phone input, toggle from the stream top bar; leave focus and clip on unlock/disconnect | Verified on Windows via `windows_gate.py --input-lock` combined with `--hide-on-pc --audio` (clicks/keys reach hidden game, unlock restores focus/clip, disconnect releases); real-phone test pending |
 
 The iOS target contains no QEMU, CocoaSpice, JIT/StikDebug, base image, or
 WebDAV code. It only knows the PocketWin Next bridge API.
@@ -52,7 +53,7 @@ pocketwin-next/
 │   │   ├── windows_backend.py  # Windows window discovery, mss capture, SendInput
 │   │   ├── status.py           # Launch/waiting status frames
 │   │   └── main.py             # `serve`, `login-f95`, `import-cookies`, `list`, `refresh`
-│   ├── tests/                  # 130 fixture-backed tests
+│   ├── tests/                  # 131 fixture-backed tests
 │   ├── bridge.example.json
 │   ├── start_bridge.bat
 │   └── requirements.txt
@@ -286,13 +287,16 @@ cd pocketwin-next\bridge
 python tools\windows_gate.py --game "Post Nut Calamity"
 python tools\windows_gate.py --game "Post Nut Calamity" --audio
 python tools\windows_gate.py --game "Post Nut Calamity" --hide-on-pc
+python tools\windows_gate.py --game "Post Nut Calamity" --hide-on-pc --input-lock
 ```
 
 It launches through the real catalog/session path, waits for the game window,
 checks status/frame delivery at the game's actual client size, injects pointer,
 click, key, wheel and release-all packets, with `--hide-on-pc` verifies the
 layered hidden window stays live/hit-testable and is restored on disconnect,
-then disconnects and confirms the game
+with `--input-lock` verifies the game is foreground and the pointer is clipped
+to its client area, and that unlocking/disconnecting releases the clip and
+returns focus, then disconnects and confirms the game
 keeps running for PC play, then reconnects and stops it with `STOP_GAME`.
 
 With `--audio` it also verifies HELLO advertises `audio: true`, AUDIO chunks
@@ -329,11 +333,29 @@ Windows audio implementation notes:
   while a phone is watching. The bridge adds `WS_EX_LAYERED` with alpha 1/255
   and captures the window with `PrintWindow(PW_RENDERFULLCONTENT)` instead of
   Desktop Duplication (`mss`); the game keeps rendering and remains
-  hit-testable, so physical PC mouse/keyboard and the shared cursor still work
-  over it. The original window style is restored on disconnect, Stop Game,
-  session close and bridge shutdown. Windows that are already layered are
-  left untouched (and stay visible) to avoid corrupting overlay/mod styles.
+  hit-testable when mouse/keyboard are locked to the game, and click-through
+  (`WS_EX_TRANSPARENT`) when unlocked so desktop clicks underneath it work.
+  The original window style is restored on disconnect, Stop Game, session
+  close and bridge shutdown. Windows that are already layered are left
+  untouched (and stay visible) to avoid corrupting overlay/mod styles.
   Set `"hideGameOnPc": false` in `bridge.json` to always show the game on PC.
+- The phone's stream top bar has a lock button (`lock.fill`) between the
+  keyboard and layout-editor buttons; it replaces the old pointer/look toggle
+  (background touches are always absolute pointer input, while layout
+  Trackpad widgets handle relative look). The lock is **on by default** and
+  the icon is purple when locked, white when unlocked. While locked, the
+  bridge brings the game to the foreground and clips the real PC pointer to
+  the game's client area before every phone input (`INPUT_LOCK` 0x33), so
+  taps, keys and hidden-window clicks always reach the game instead of the
+  topmost desktop app. Unlocking sends `{"locked": false}`, releases the clip
+  and returns focus to the previously foreground window (or another visible
+  app when the game was foreground at lock time). While unlocked, a hidden
+  game window also gets `WS_EX_TRANSPARENT`, so clicks pass through its
+  invisible rectangle to the desktop underneath; locking removes it so the
+  hidden window is hit-testable again. The PC mouse/keyboard are never
+  disabled: they keep working, and unlocking hands the desktop back. The
+  clip and focus are also released on disconnect, Stop Game, session close
+  and bridge shutdown.
 
 First passing run on this Windows build (Post Nut Calamity, Unity):
 
@@ -395,14 +417,14 @@ simulator XCTests and builds `PocketWinNext-unsigned.ipa`.
 
 Delivered and verified on Windows: the **GPU-only shell and detail-page
 milestone**, the **PWG2 streaming session** (window discovery, mss client-area
-capture, SendInput pointer/keyboard pass-through, disconnect/stop behaviour) and
+capture, SendInput pointer/keyboard pass-through, disconnect/stop behaviour),
 **per-game audio routing/capture** to the phone with bounded playback and route
-restoration. Still to do, in order:
+restoration, hide-game-on-PC capture, lock-mouse-&-keyboard-to-game, and
+**customisable touch controls** (per-game profiles, key/chord/mouse/wheel/
+D-pad/Joystick/trackpad widgets, live editor). Still to do, in order:
 
-1. Customisable touch controls: per-game profiles stored separately from the
-   library, placeable key/chord/mouse/wheel/D-pad/trackpad widgets, live
-   layout editor with move/resize/opacity/undo/presets/export/import, and a
-   *Post Nut Calamity* preset.
-2. Real-world validation: F95 cookie login, a live game over Wi-Fi with audio
-   playback, physical PC mouse/keyboard alongside phone input, screen lock,
-   disconnect and bridge kill.
+1. Real-device validation on the iPhone: slide-aware D-pad/Joystick, hidden
+   game streaming, lock/unlock clicks and focus hand-back, audio playback.
+2. Remaining real-world validation: F95 cookie login, a live game over Wi-Fi,
+   physical PC mouse/keyboard alongside phone input, screen lock, disconnect
+   and bridge kill.

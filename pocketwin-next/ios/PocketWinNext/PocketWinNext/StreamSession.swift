@@ -152,6 +152,7 @@ final class StreamSession: ObservableObject {
     @Published private(set) var infoLine = ""
     @Published private(set) var audioActive = false
     @Published private(set) var fpsEstimate = 0
+    @Published private(set) var inputLocked = true
 
     private struct StartRequest {
         let endpoint: StreamEndpoint
@@ -164,6 +165,7 @@ final class StreamSession: ObservableObject {
     }
 
     private var connection: NWConnection?
+    private var helloReceived = false
     private let queue = DispatchQueue(label: "com.pocketwin.next.stream")
     private var received = Data()
     private var stopping = true
@@ -196,6 +198,8 @@ final class StreamSession: ObservableObject {
         let newToken = UUID()
         token = newToken
         state = .connecting
+        inputLocked = true
+        helloReceived = false
         statusLine = "Connecting to \(endpoint.host):\(endpoint.port)…"
         infoLine = ""
         image = nil
@@ -453,7 +457,13 @@ final class StreamSession: ObservableObject {
             let message = PWG2.decodeJSON(payload)?["message"] as? String ?? "The PC rejected the stream request."
             fail(message)
 
-        case .hello, .ping, .pong:
+        case .hello:
+            // The session starts locked to the game; tell the bridge so the
+            // real PC pointer and keyboard target the hidden game window.
+            helloReceived = true
+            sendInputLock()
+
+        case .ping, .pong:
             break
 
         default:
@@ -508,5 +518,17 @@ final class StreamSession: ObservableObject {
 
     func releaseAllInputs() {
         sendPacket(.releaseAll, Data("{}".utf8))
+    }
+
+    /// Lock mouse and keyboard to the game window, or let them reach the PC.
+    func setInputLocked(_ locked: Bool) {
+        guard inputLocked != locked else { return }
+        inputLocked = locked
+        sendInputLock()
+    }
+
+    private func sendInputLock() {
+        guard helloReceived, !stopping, connection != nil else { return }
+        sendJSON(.inputLock, ["locked": inputLocked])
     }
 }

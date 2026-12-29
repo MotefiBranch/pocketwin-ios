@@ -17,7 +17,10 @@ client, and verifies:
   and both the route and default playback devices are restored on close;
 * with ``--hide-on-pc``: the game window is layered to alpha 1 while streaming
   (not visible on the PC desktop) yet still streams live frames and remains
-  hit-testable, and its original window style is restored on disconnect.
+  hit-testable, and its original window style is restored on disconnect;
+* with ``--input-lock``: the game becomes foreground and the pointer is
+  clipped to its client area, input still reaches the hidden game, unlocking
+  releases the clip and focus, and disconnect releases a live lock.
 
 Usage (from ``pocketwin-next/bridge``)::
 
@@ -103,6 +106,22 @@ _GATE_USER32.GetLayeredWindowAttributes.argtypes = [
 _GATE_USER32.GetLayeredWindowAttributes.restype = ctypes.c_bool
 _GATE_USER32.WindowFromPoint.argtypes = [_POINT]
 _GATE_USER32.WindowFromPoint.restype = ctypes.c_void_p
+_GATE_USER32.GetForegroundWindow.argtypes = []
+_GATE_USER32.GetForegroundWindow.restype = ctypes.c_void_p
+_GATE_USER32.GetSystemMetrics.argtypes = [ctypes.c_int]
+_GATE_USER32.GetSystemMetrics.restype = ctypes.c_int
+
+
+def _foreground_hwnd() -> int:
+    return int(_GATE_USER32.GetForegroundWindow() or 0)
+
+
+def _desktop_clip() -> tuple[int, int, int, int]:
+    left = _GATE_USER32.GetSystemMetrics(76)
+    top = _GATE_USER32.GetSystemMetrics(77)
+    width = _GATE_USER32.GetSystemMetrics(78)
+    height = _GATE_USER32.GetSystemMetrics(79)
+    return left, top, left + width - 1, top + height - 1
 
 
 def _window_hide_state(hwnd: int, sample_point: tuple[int, int] | None = None) -> dict:
@@ -117,6 +136,7 @@ def _window_hide_state(hwnd: int, sample_point: tuple[int, int] | None = None) -
         "hwnd": hwnd,
         "exStyle": style,
         "layered": bool(style & 0x80000),
+        "clickThrough": bool(style & 0x20),
         "alpha": int(alpha.value) if ok else None,
         "alphaFlags": int(flags.value) if ok else None,
     }
@@ -214,13 +234,14 @@ def run(args: argparse.Namespace) -> dict:
     registry = WindowsRouteRegistry() if args.audio else None
     route_before = registry.snapshot(str(game.executable)) if registry is not None else None
     defaults_before = current_default_playback_ids() if args.audio else {}
+    def backend_factory():
+        return create_backend(
+            hide_on_pc=bool(args.hide_on_pc), lock_input=bool(args.input_lock)
+        )
+
     manager = SessionManager(
         catalog=catalog,
-        backend_factory=(
-            (lambda: create_backend(hide_on_pc=True))
-            if args.hide_on_pc
-            else create_backend
-        ),
+        backend_factory=backend_factory,
         audio_factory=audio_factory,
     )
     token = "gate-token"
@@ -442,9 +463,14 @@ def run(args: argparse.Namespace) -> dict:
             results["hiddenOnPcDuringStream"] = hide_state
             if not hide_state["layered"] or hide_state["alpha"] != 1:
                 raise GateFailure(f"game window was not hidden on the PC desktop: {hide_state}")
-            if hide_state.get("hitTestHwnd") != hwnd:
+            if args.input_lock:
+                if hide_state["clickThrough"] or hide_state.get("hitTestHwnd") != hwnd:
+                    raise GateFailure(
+                        f"locked hidden game window is not hit-testable: {hide_state}"
+                    )
+            elif not hide_state["clickThrough"] or hide_state.get("hitTestHwnd") == hwnd:
                 raise GateFailure(
-                    f"hidden game window stopped being hit-testable: {hide_state}"
+                    f"unlocked hidden game window should be click-through: {hide_state}"
                 )
             if (first_frame or {}).get("meanLuma", 0) < 1.0:
                 raise GateFailure("captured frame from the hidden window was black")
@@ -455,6 +481,27 @@ def run(args: argparse.Namespace) -> dict:
                     raise GateFailure("frame size does not match the game client area")
 
         input_results: dict = {}
+        left, top, width, height = _client_rect(hwnd)
+        expected_clip = (left, top, left + width - 1, top + height - 1)
+        desktop_clip = _desktop_clip()
+        if args.input_lock:
+            sock.sendall(pack(MessageType.INPUT_LOCK, encode_json({"locked": True})))
+            lock_deadline = time.monotonic() + 3.0
+            while time.monotonic() < lock_deadline:
+                if _foreground_hwnd() == hwnd and _clip_cursor() == expected_clip:
+                    break
+                time.sleep(0.1)
+            results["inputLock"] = {
+                "foregroundHwnd": _foreground_hwnd(),
+                "expectedHwnd": hwnd,
+                "clipCursor": list(_clip_cursor()),
+                "expectedClip": list(expected_clip),
+                "desktopClip": list(desktop_clip),
+            }
+            if _foreground_hwnd() != hwnd:
+                raise GateFailure(f"game window was not foreground after input lock: {results['inputLock']}")
+            if _clip_cursor() != expected_clip:
+                raise GateFailure(f"pointer was not clipped to the game window: {results['inputLock']}")
         _send_input(sock, hwnd, input_results)
         # Drain anything queued (an invalid input would have arrived as ERROR).
         drain_deadline = time.monotonic() + 0.4
@@ -471,9 +518,62 @@ def run(args: argparse.Namespace) -> dict:
         error_x, error_y = input_results["pointer_error_px"]
         if error_x > 4 or error_y > 4:
             raise GateFailure(f"pointer landed {error_x},{error_y}px away from the requested client point")
-        results["cursorNotClipped"] = (
-            input_results["cursor_clip_before"] == input_results["cursor_clip_after"]
-        )
+        if args.input_lock:
+            if args.hide_on_pc:
+                locked_hide = _window_hide_state(
+                    hwnd, sample_point=(left + width // 2, top + height // 2)
+                )
+                results["hiddenOnPcAfterInputLock"] = locked_hide
+                if not locked_hide["layered"] or locked_hide["alpha"] != 1:
+                    raise GateFailure(
+                        f"input lock made the hidden game window visible on the PC: {locked_hide}"
+                    )
+                if locked_hide["clickThrough"] or locked_hide.get("hitTestHwnd") != hwnd:
+                    raise GateFailure(
+                        f"locked hidden game window is not hit-testable: {locked_hide}"
+                    )
+            sock.sendall(pack(MessageType.INPUT_LOCK, encode_json({"locked": False})))
+            unlock_deadline = time.monotonic() + 3.0
+            while time.monotonic() < unlock_deadline:
+                if _clip_cursor() != expected_clip:
+                    break
+                time.sleep(0.1)
+            results["inputUnlock"] = {
+                "foregroundHwnd": _foreground_hwnd(),
+                "clipCursor": list(_clip_cursor()),
+                "gameClip": list(expected_clip),
+                "desktopClip": list(desktop_clip),
+            }
+            if _clip_cursor() == expected_clip:
+                raise GateFailure(f"pointer clip was not released after input unlock: {results['inputUnlock']}")
+            if args.hide_on_pc:
+                unlocked_hide = _window_hide_state(
+                    hwnd, sample_point=(left + width // 2, top + height // 2)
+                )
+                results["hiddenOnPcAfterUnlock"] = unlocked_hide
+                if not unlocked_hide["layered"] or unlocked_hide["alpha"] != 1:
+                    raise GateFailure(
+                        f"input unlock made the hidden game window visible on the PC: {unlocked_hide}"
+                    )
+                if not unlocked_hide["clickThrough"] or unlocked_hide.get("hitTestHwnd") == hwnd:
+                    raise GateFailure(
+                        f"unlocked hidden game window still blocks desktop clicks: {unlocked_hide}"
+                    )
+            # Re-lock for the rest of the stream so the disconnect path also
+            # exercises releasing a live lock.
+            sock.sendall(pack(MessageType.INPUT_LOCK, encode_json({"locked": True})))
+            relock_deadline = time.monotonic() + 3.0
+            while time.monotonic() < relock_deadline:
+                if _foreground_hwnd() == hwnd and _clip_cursor() == expected_clip:
+                    break
+                time.sleep(0.1)
+            if _clip_cursor() != expected_clip:
+                raise GateFailure("pointer clip did not re-engage when input was locked again")
+            results["cursorNotClipped"] = True
+        else:
+            results["cursorNotClipped"] = (
+                input_results["cursor_clip_before"] == input_results["cursor_clip_after"]
+            )
 
         sock.close()
         time.sleep(1.5)
@@ -490,6 +590,14 @@ def run(args: argparse.Namespace) -> dict:
             results["hiddenOnPcRestored"] = restored
             if restored["layered"]:
                 raise GateFailure(f"game window style was not restored on disconnect: {restored}")
+        if args.input_lock:
+            results["inputLockReleasedOnDisconnect"] = {
+                "clipCursor": list(_clip_cursor()),
+                "gameClip": list(expected_clip),
+                "desktopClip": list(desktop_clip),
+            }
+            if _clip_cursor() == expected_clip:
+                raise GateFailure("pointer clip was not released when the phone disconnected")
         if args.audio:
             defaults_after = current_default_playback_ids()
             route_after = registry.snapshot(str(game.executable))
@@ -590,6 +698,11 @@ def main(argv: list[str] | None = None) -> int:
         "--hide-on-pc",
         action="store_true",
         help="hide the game window on the PC desktop while streaming and verify restore",
+    )
+    parser.add_argument(
+        "--input-lock",
+        action="store_true",
+        help="lock/clip PC mouse and keyboard to the game window and verify release",
     )
     parser.add_argument(
         "--audio-seconds",

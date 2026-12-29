@@ -167,6 +167,12 @@ def test_valid_handshake_streams_frames_routes_input_and_releases_on_disconnect(
             lambda calls: ("key", 0x57, True) in calls and ("abs", 0.25, 0.75, 0, True) in calls
         )
 
+        # The phone asks the bridge to lock PC input to the game, then releases it.
+        sock.sendall(pack(MessageType.INPUT_LOCK, encode_json({"locked": True})))
+        assert wait_until(lambda: backend.input_lock_calls == [True])
+        sock.sendall(pack(MessageType.INPUT_LOCK, encode_json({"locked": False})))
+        assert wait_until(lambda: backend.input_lock_calls == [True, False])
+
         # Invalid input gets an error packet but does not kill the stream.
         sock.sendall(pack(MessageType.INPUT_KEY, encode_json({"vk": 999, "down": True})))
         error, _ = recv_until(sock, MessageType.ERROR)
@@ -195,6 +201,19 @@ def test_valid_handshake_streams_frames_routes_input_and_releases_on_disconnect(
     assert backend.closed is True
     assert backend.unbinds == 1
     assert catalog.proc.alive is True
+
+
+def test_input_lock_requires_a_boolean(server_env):
+    server, _, _, _ = server_env
+    sock = connect(server)
+    try:
+        sock.sendall(pack(MessageType.HELLO, hello_payload()))
+        recv_until(sock, MessageType.HELLO)
+        sock.sendall(pack(MessageType.INPUT_LOCK, encode_json({"locked": "yes"})))
+        payload, _ = recv_until(sock, MessageType.ERROR)
+        assert decode_json(payload)["code"] == "bad_input"
+    finally:
+        sock.close()
 
 
 def test_stop_game_ends_stream_and_stops_process(server_env):
@@ -259,5 +278,6 @@ def test_service_settings_survive_round_trip():
     assert MessageType.INPUT_KEY == 0x30
     assert MessageType.INPUT_MOUSE == 0x31
     assert MessageType.RELEASE_ALL == 0x32
+    assert MessageType.INPUT_LOCK == 0x33
     assert MessageType.ERROR == 0x7F
     assert json.loads(encode_json({"ok": True})) == {"ok": True}
