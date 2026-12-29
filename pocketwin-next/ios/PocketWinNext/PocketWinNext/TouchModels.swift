@@ -96,6 +96,7 @@ enum TouchWidgetKind: String, Codable, CaseIterable, Identifiable {
     case mouseButton
     case wheel
     case dpad
+    case joystick
     case trackpad
 
     var id: String { rawValue }
@@ -107,6 +108,7 @@ enum TouchWidgetKind: String, Codable, CaseIterable, Identifiable {
         case .mouseButton: return "Mouse button"
         case .wheel: return "Wheel"
         case .dpad: return "D-pad"
+        case .joystick: return "Joystick"
         case .trackpad: return "Trackpad"
         }
     }
@@ -118,6 +120,7 @@ enum TouchWidgetKind: String, Codable, CaseIterable, Identifiable {
         case .mouseButton: return "cursorarrow.click"
         case .wheel: return "scroll"
         case .dpad: return "dpad"
+        case .joystick: return "dpad.fill"
         case .trackpad: return "hand.draw"
         }
     }
@@ -204,7 +207,7 @@ struct TouchWidget: Codable, Identifiable, Equatable {
             return Array(keys.prefix(1))
         case .chord:
             return Array(keys.prefix(4))
-        case .dpad:
+        case .dpad, .joystick:
             let fallback: [UInt16] = [VirtualKeys.w, VirtualKeys.a, VirtualKeys.s, VirtualKeys.d]
             if keys.count == 4 {
                 return keys
@@ -255,6 +258,12 @@ struct TouchWidget: Codable, Identifiable, Equatable {
         case .dpad:
             return TouchWidget(
                 kind: .dpad, label: "D-PAD",
+                keys: [VirtualKeys.w, VirtualKeys.a, VirtualKeys.s, VirtualKeys.d],
+                x: 0.06 + offset * 0.4, y: 0.62 + offset * 0.3, width: 0.28, height: 0.26
+            )
+        case .joystick:
+            return TouchWidget(
+                kind: .joystick, label: "STICK",
                 keys: [VirtualKeys.w, VirtualKeys.a, VirtualKeys.s, VirtualKeys.d],
                 x: 0.06 + offset * 0.4, y: 0.62 + offset * 0.3, width: 0.28, height: 0.26
             )

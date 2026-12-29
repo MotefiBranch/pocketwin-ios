@@ -344,14 +344,21 @@ Tap the sliders button in the stream's top bar to open the layout editor:
 
 - Tap a widget to select it; drag it to move it and drag the purple corner
   handle to resize it. Geometry is clamped to the screen.
-- Use **Add** to place Key, Chord, Mouse button, Wheel, D-pad or Trackpad
-  widgets. A Key holds one key, a Chord holds up to four keys together, a
-  D-pad holds four directional keys (up, left, down, right), and a Trackpad
-  drags the mouse relatively and clicks on a quick tap.
-- The inspector changes the label, key/chord/D-pad mapping, left/right button,
-  wheel direction and opacity. Keys accept letters, digits, `Space`, `Shift`,
-  `Ctrl`, `Alt`, `Tab`, `Esc`, `Enter`, `Backspace`, arrows, `F1`–`F12` or a
-  numeric virtual-key code.
+- Use **Add** to place Key, Chord, Mouse button, Wheel, D-pad, Joystick or
+  Trackpad widgets. A Key holds one key, a Chord holds up to four keys together,
+  a D-pad or Joystick holds four directional keys (up, left, down, right), and
+  a Trackpad drags the mouse relatively and clicks on a quick tap.
+- D-pad and Joystick input follows the finger's **current position** anywhere
+  inside the widget rather than the press point: slide or roll a finger from W
+  to A to S to D (or around the stick) without lifting, and diagonal positions
+  press both adjacent keys. The Joystick adds a centred deadzone and a visual
+  knob, and releases everything on lift or cancel.
+- The inspector changes the label, key/chord/D-pad/Joystick mapping, switches
+  a directional widget between **D-pad** and **Joystick** in one tap (keeping
+  its keys, position and size), and changes left/right button, wheel direction
+  and opacity. Keys accept letters, digits, `Space`, `Shift`, `Ctrl`, `Alt`,
+  `Tab`, `Esc`, `Enter`, `Backspace`, arrows, `F1`-`F12` or a numeric
+  virtual-key code.
 - **Undo** steps back through edits; **Presets** loads
   *Post Nut Calamity*, *Standard*, the game default, or clears the layout.
 - **Export** writes the profile as JSON through the system share sheet;
@@ -364,8 +371,9 @@ Tap the sliders button in the stream's top bar to open the layout editor:
 
 iOS unit tests (`PocketWinNextTests`) cover endpoint normalisation, metadata
 decoding/fallback rules, Keychain round-trip, virtual-key/chord parsing,
-widget clamping, the *Post Nut Calamity* preset, profile store/export/import
-round-trip and editor mutations/undo. They need macOS/Xcode to run and are
+widget clamping, D-pad/Joystick finger-position directions, the *Post Nut
+Calamity* preset, profile store/export/import round-trip and editor
+mutations/undo. They need macOS/Xcode to run and are
 wired into the `PocketWinNext` scheme. GitHub Actions workflow
 `.github/workflows/build-pocketwin-next.yml` runs the bridge tests, the
 simulator XCTests and builds `PocketWinNext-unsigned.ipa`.
