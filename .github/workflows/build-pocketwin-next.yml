@@ -52,7 +52,14 @@ jobs:
           xcode-version: latest-stable
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          # Pin the release zip instead of `brew install`: Homebrew's auto-update
+          # and bottle steps were stalling the macOS job for many minutes.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-dl"
+          sudo "$RUNNER_TEMP/xcodegen-dl/xcodegen/install.sh"
+          xcodegen --version
 
       - name: Generate Simulator Xcode project & Run XCTests
         working-directory: pocketwin-next/ios/PocketWinNext
@@ -80,7 +87,12 @@ jobs:
           xcode-version: latest-stable
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-dl"
+          sudo "$RUNNER_TEMP/xcodegen-dl/xcodegen/install.sh"
+          xcodegen --version
 
       - name: Generate Device Xcode Project
         working-directory: pocketwin-next/ios/PocketWinNext
