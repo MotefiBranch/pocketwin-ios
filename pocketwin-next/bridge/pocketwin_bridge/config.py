@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -139,8 +140,17 @@ class BridgeConfig:
         }
 
 
+def _expand_windows_vars(value: str) -> str:
+    """Expand %NAME% references on every OS, then let the host expand $NAME / ~."""
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        return os.environ.get(name, match.group(0))
+
+    return os.path.expandvars(re.sub(r"%([^%]+)%", replace, value))
+
+
 def _resolve_path(value: str, base_dir: Path) -> Path:
-    p = Path(os.path.expandvars(value)).expanduser()
+    p = Path(_expand_windows_vars(value)).expanduser()
     if not p.is_absolute():
         p = (base_dir / p).resolve()
     return p
