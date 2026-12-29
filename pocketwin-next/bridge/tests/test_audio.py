@@ -80,8 +80,6 @@ class FakeFallback:
 
 
 def test_registry_path_matching_tolerates_volume_renumbering(monkeypatch):
-    import winreg
-
     class Key:
         def __init__(self, values):
             self.values = values
@@ -105,10 +103,15 @@ def test_registry_path_matching_tolerates_volume_renumbering(monkeypatch):
             return Key(entries[name])
         raise FileNotFoundError(path)
 
-    monkeypatch.setattr(winreg, "OpenKey", open_key)
-    monkeypatch.setattr(winreg, "QueryInfoKey", lambda key: (len(key.values), 0, 0))
-    monkeypatch.setattr(winreg, "EnumKey", lambda key, index: list(key.values)[index])
-    monkeypatch.setattr(winreg, "QueryValueEx", lambda key, name: (key.values, 1))
+    winreg = types.SimpleNamespace(
+        HKEY_CURRENT_USER=0,
+        KEY_READ=1,
+        OpenKey=open_key,
+        QueryInfoKey=lambda key: (len(key.values), 0, 0),
+        EnumKey=lambda key, index: list(key.values)[index],
+        QueryValueEx=lambda key, name: (key.values, 1),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
     registry = audio.WindowsRouteRegistry()
     # Current boot maps G: to volume 10 while the stored key says volume 9.
     found = registry._find_subkey(
