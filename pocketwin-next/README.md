@@ -55,7 +55,7 @@ pocketwin-next/
 │   │   ├── windows_backend.py  # Windows window discovery, mss capture, SendInput
 │   │   ├── status.py           # Launch/waiting status frames
 │   │   └── main.py             # `serve`, `login-f95`, `import-cookies`, `list`, `refresh`
-│   ├── tests/                  # 137 fixture-backed tests
+│   ├── tests/                  # 138 fixture-backed tests
 │   ├── bridge.example.json
 │   ├── start_bridge.bat
 │   └── requirements.txt
@@ -319,9 +319,11 @@ Windows audio implementation notes:
   `SetPersistedDefaultAudioEndpoint` COM call. Windows only accepts a route
   once the game owns a live audio session, so the router polls the game's
   process tree while the session runs.
-- DirectSound streams move to the cable immediately after the route is
-  accepted; a raw WASAPI stream that was opened before routing keeps its old
-  endpoint until it is reopened.
+- Windows can accept the persisted route before the game opens its audio
+  stream, then keep that stream on the old default endpoint (e.g. headphones)
+  even though `GetPersistedDefaultAudioEndpoint` reports the cable. The router
+  therefore re-asserts the route about once a second while a session is live;
+  re-applying it moves the active stream onto the cable as well.
 - The audio capture thread initializes COM (`CoInitializeEx`) before opening
   the PortAudio WASAPI input stream. Without it, WASAPI capture on a freshly
   spawned thread fails with `WdmSyncIoctl` / `PaErrorCode -9999`.

@@ -251,6 +251,35 @@ def test_router_routes_whole_tree_and_restores_everything_on_stop():
     assert registry.restore_calls == [(r"C:\Games\One\game.exe", {"values": {}})]
 
 
+def test_router_reasserts_route_for_existing_stream_after_interval():
+    clock = {"now": 0.0}
+    router, policy, _ = make_router(clock=lambda: clock["now"])
+    router._tick()
+    assert len(policy.calls) == 3  # one PID, three roles
+
+    # Within the interval nothing is re-sent.
+    clock["now"] = 0.5
+    router._tick()
+    assert len(policy.calls) == 3
+
+    # After the interval the route is re-asserted so a stream that opened on
+    # the old default endpoint is moved to the cable.
+    clock["now"] = 1.1
+    router._tick()
+    assert len(policy.calls) == 6
+    assert [role for _, role, packed in policy.calls[3:]] == list(ALL_ROLES)
+    assert all(packed is not None for _, _, packed in policy.calls[3:])
+
+    # The next window stays quiet again until another interval passes.
+    clock["now"] = 1.5
+    router._tick()
+    assert len(policy.calls) == 6
+    clock["now"] = 2.2
+    router._tick()
+    assert len(policy.calls) == 9
+    router.stop()
+
+
 def test_router_waits_for_audio_session_then_routes():
     # E_INVALIDARG until the process owns a live audio session.
     failures = {"left": 2}

@@ -516,6 +516,7 @@ class ProcessTreeAudioRouter:
         allow_default_swap: bool = False,
         poll_interval: float = 0.25,
         fallback_grace_seconds: float = 2.5,
+        reassert_interval: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.root_pid = int(root_pid)
@@ -529,6 +530,7 @@ class ProcessTreeAudioRouter:
         self.allow_default_swap = allow_default_swap
         self.poll_interval = poll_interval
         self.fallback_grace_seconds = fallback_grace_seconds
+        self.reassert_interval = max(0.0, float(reassert_interval))
         self._clock = clock
 
         if self.registry is None and os.name == "nt":
@@ -545,6 +547,7 @@ class ProcessTreeAudioRouter:
         self._target_missing = False
         self._routed: set[int] = set()
         self._touched: set[int] = set()
+        self._last_asserted: dict[int, float] = {}
         self._backups: dict[str, Optional[dict[str, Any]]] = {}
         self._fallback_engaged = False
         self._fallback_failed = False
@@ -557,6 +560,7 @@ class ProcessTreeAudioRouter:
                 return
             self._stop.clear()
             self._cleaned = False
+            self._last_asserted.clear()
             self._started_at = self._clock()
             self._thread = threading.Thread(target=self._run, name="pw-audio-route", daemon=True)
             self._thread.start()
@@ -648,7 +652,33 @@ class ProcessTreeAudioRouter:
                     self._touched.add(pid)
                 if results and all(result == S_OK for result in results):
                     self._routed.add(pid)
+                    self._last_asserted[pid] = self._clock()
                     log.info("Routed audio for pid %s to %s", pid, self.route_device_name)
+
+            # Windows may accept (and persist) the per-app route before the game
+            # opens its audio stream, then keep that existing stream on the old
+            # default endpoint (often headphones) once the game starts playing.
+            # Re-asserting the route after the stream exists moves it onto the
+            # cable. This is harmless when the stream is already on the cable.
+            if self._routed:
+                now = self._clock()
+                for pid in list(self._routed):
+                    if pid not in tree:
+                        continue
+                    last = self._last_asserted.get(pid, float("-inf"))
+                    if now - last < self.reassert_interval:
+                        continue
+                    try:
+                        results = [
+                            self.policy.set_route(pid, role, self._target_packed)
+                            for role in ALL_ROLES
+                        ]
+                    except Exception:
+                        log.debug("Could not re-assert audio route for pid %s", pid, exc_info=True)
+                        continue
+                    self._last_asserted[pid] = now
+                    if not all(result == S_OK for result in results):
+                        log.debug("Audio route re-assert for pid %s returned %r", pid, results)
 
         if self._routed or self._touched:
             alive = set(tree)
@@ -657,6 +687,7 @@ class ProcessTreeAudioRouter:
                     self._clear_pid(pid)
                     self._routed.discard(pid)
                     self._touched.discard(pid)
+                    self._last_asserted.pop(pid, None)
 
         self._tick_fallback()
 
@@ -709,6 +740,7 @@ class ProcessTreeAudioRouter:
                 self._clear_pid(pid)
             self._routed.clear()
             self._touched.clear()
+            self._last_asserted.clear()
             if self.registry is not None:
                 for exe, snapshot in list(self._backups.items()):
                     try:
