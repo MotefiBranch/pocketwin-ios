@@ -4,11 +4,11 @@ struct GameDetailView: View {
     @EnvironmentObject private var app: AppModel
     let game: CatalogGame
 
-    @State private var descriptionExpanded = false
-    @State private var showSettings = false
-    @State private var showMatch = false
-    @State private var showViewer = false
-    @State private var previewIndex = 0
+    @SwiftUI.State private var descriptionExpanded = false
+    @SwiftUI.State private var showSettings = false
+    @SwiftUI.State private var showMatch = false
+    @SwiftUI.State private var showViewer = false
+    @SwiftUI.State private var previewIndex = 0
 
     private var metadata: GameMetadata? { app.metadata(for: game.id) }
     private var detailError: String? { app.metadataErrors[game.id] }

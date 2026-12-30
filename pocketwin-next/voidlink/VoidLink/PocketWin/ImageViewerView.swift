@@ -2,13 +2,13 @@ import SwiftUI
 
 struct ImageViewerView: View {
     let images: [GameImage]
-    @State private var index: Int
+    @SwiftUI.State private var index: Int
     @Environment(\.dismiss) private var dismiss
 
     init(images: [GameImage], initialIndex: Int) {
         self.images = images
         let clamped = min(max(initialIndex, 0), max(images.count - 1, 0))
-        _index = State(initialValue: clamped)
+        _index = SwiftUI.State(initialValue: clamped)
     }
 
     var body: some View {

@@ -6,22 +6,22 @@ struct MatchView: View {
 
     let game: CatalogGame
 
-    @State private var f95URL: String
-    @State private var lewdcornerURL: String
-    @State private var titleOverride: String
-    @State private var developerOverride: String
-    @State private var saving = false
-    @State private var errorMessage: String?
+    @SwiftUI.State private var f95URL: String
+    @SwiftUI.State private var lewdcornerURL: String
+    @SwiftUI.State private var titleOverride: String
+    @SwiftUI.State private var developerOverride: String
+    @SwiftUI.State private var saving = false
+    @SwiftUI.State private var errorMessage: String?
 
     private let metadata: GameMetadata?
 
     init(game: CatalogGame, metadata: GameMetadata?) {
         self.game = game
         self.metadata = metadata
-        _f95URL = State(initialValue: metadata?.f95?.url ?? "")
-        _lewdcornerURL = State(initialValue: metadata?.lewdcorner?.url ?? "")
-        _titleOverride = State(initialValue: "")
-        _developerOverride = State(initialValue: "")
+        _f95URL = SwiftUI.State(initialValue: metadata?.f95?.url ?? "")
+        _lewdcornerURL = SwiftUI.State(initialValue: metadata?.lewdcorner?.url ?? "")
+        _titleOverride = SwiftUI.State(initialValue: "")
+        _developerOverride = SwiftUI.State(initialValue: "")
     }
 
     var body: some View {

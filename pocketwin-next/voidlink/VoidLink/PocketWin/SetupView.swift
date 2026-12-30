@@ -2,9 +2,9 @@ import SwiftUI
 
 struct SetupView: View {
     @EnvironmentObject private var app: AppModel
-    @State private var serverAddress = ""
-    @State private var token = ""
-    @State private var connecting = false
+    @SwiftUI.State private var serverAddress = ""
+    @SwiftUI.State private var token = ""
+    @SwiftUI.State private var connecting = false
 
     private var canSubmit: Bool {
         !serverAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -192,11 +192,11 @@ struct SettingsView: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var serverAddress = ""
-    @State private var token = ""
-    @State private var connecting = false
-    @State private var loaded = false
-    @State private var localError: String?
+    @SwiftUI.State private var serverAddress = ""
+    @SwiftUI.State private var token = ""
+    @SwiftUI.State private var connecting = false
+    @SwiftUI.State private var loaded = false
+    @SwiftUI.State private var localError: String?
 
     var body: some View {
         NavigationStack {

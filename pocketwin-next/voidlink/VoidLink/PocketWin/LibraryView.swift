@@ -2,8 +2,8 @@ import SwiftUI
 
 struct LibraryView: View {
     @EnvironmentObject private var app: AppModel
-    @State private var query = ""
-    @State private var showSettings = false
+    @SwiftUI.State private var query = ""
+    @SwiftUI.State private var showSettings = false
 
     private let columns = [
         GridItem(.adaptive(minimum: 148, maximum: 210), spacing: 16, alignment: .top)

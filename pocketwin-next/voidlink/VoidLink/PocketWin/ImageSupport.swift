@@ -76,8 +76,8 @@ struct AuthenticatedImage: View {
     let path: String?
     var contentMode: ContentMode = .fill
     @EnvironmentObject private var app: AppModel
-    @State private var image: UIImage?
-    @State private var failed = false
+    @SwiftUI.State private var image: UIImage?
+    @SwiftUI.State private var failed = false
 
     init(path: String?, contentMode: ContentMode = .fill) {
         self.path = path
