@@ -435,13 +435,15 @@ Tap the sliders button in the stream's top bar to open the layout editor:
   same `VideoFit` geometry used to draw the game frame), not the whole screen.
   Letterbox bars are ignored for taps, so clicks land on the intended game
   pixel instead of being shifted toward the centre on wider iPhones. On the
-  main touch surface, one finger is normal touchscreen input: tap = left
-  click, press + drag = left button held while dragging. Two fingers held and
-  dragged press the **right** mouse button (spin character / rotate camera, as
-  PC right-drag does) and release it when either finger lifts; a short chord
-  window keeps two fingers landing together from sending a stray left click.
-  A cancelled touch never clicks. Dragging past the video edge clamps to the
-  nearest game edge.
+  main touch surface, a **tap** is a left click at the finger's game pixel and
+  a **stationary press** holds the left button there (press-and-hold). A
+  one-finger **drag** holds the left button but moves the pointer relatively
+  from its previous position instead of warping to the finger, so camera /
+  character look does not snap at touch-down. Two fingers held and dragged
+  press the **right** mouse button and move relatively the same way (spin
+  character / rotate camera, as PC right-drag does), releasing when either
+  finger lifts; a short chord window keeps two fingers landing together from
+  sending a stray left click. A cancelled touch never clicks.
 - Tap the **eye-slash** button in the stream top bar to hide all on-screen UI
   (top bar, touch widgets, keyboard) while keeping the game touch surface
   live. A small **eye** button appears in a letterbox bar (off the game image

@@ -814,11 +814,12 @@ final class TouchSurfaceUIView: UIView {
     var onRelativeMove: ((Int, Int) -> Void)?
     var onRelativeButton: ((Int, Bool) -> Void)?
 
-    /// One-finger movement beyond this turns a press into a left-button drag.
+    /// One-finger movement beyond this starts a drag / look gesture.
     static let dragThreshold: CGFloat = 10
-    /// Chord window so two fingers landing together become a right-button
-    /// hold without first sending a stray left click.
-    static let leftPressDelay: TimeInterval = 0.05
+    /// Stationary press duration before holding the left button at the finger.
+    static let longPressDelay: TimeInterval = 0.05
+    /// Finger-point to mouse-pixel scale for relative drags (same as LOOK pad).
+    static let dragSensitivity: CGFloat = 1.6
 
     private enum AbsoluteState {
         case idle
@@ -831,14 +832,14 @@ final class TouchSurfaceUIView: UIView {
     private weak var primaryTouch: UITouch?
     private var activeTouches: [UITouch] = []
     private var absoluteState: AbsoluteState = .idle
-    private var leftPressGeneration = 0
+    private var pressGeneration = 0
+    private var leftUsesAbsolute = false
     private var lastPoint = CGPoint.zero
     private var accumX: CGFloat = 0
     private var accumY: CGFloat = 0
     private var totalMove: CGFloat = 0
     private var touchStartPoint = CGPoint.zero
     private var touchStartNormalized = CGPoint(x: 0.5, y: 0.5)
-    private var lastNormalized = CGPoint(x: 0.5, y: 0.5)
 
     /// Whether movement from a touch-down point has become a drag.
     static func isDrag(from start: CGPoint, to point: CGPoint, threshold: CGFloat = dragThreshold) -> Bool {
@@ -851,6 +852,20 @@ final class TouchSurfaceUIView: UIView {
 
     private func removeActive(_ touch: UITouch) {
         activeTouches.removeAll { $0 === touch }
+    }
+
+    private func accumulate(_ delta: CGPoint) {
+        accumX += delta.x * Self.dragSensitivity
+        accumY += delta.y * Self.dragSensitivity
+    }
+
+    private func emitAccumulatedRelative() {
+        let dx = Int(accumX.rounded(.towardZero))
+        let dy = Int(accumY.rounded(.towardZero))
+        guard dx != 0 || dy != 0 else { return }
+        accumX -= CGFloat(dx)
+        accumY -= CGFloat(dy)
+        onRelativeMove?(dx, dy)
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -879,14 +894,14 @@ final class TouchSurfaceUIView: UIView {
                 activeTouches.append(touch)
                 guard activeTouches.count == 1, let first = activeTouches.first else { continue }
                 primaryTouch = first
+                // Do not warp the PC pointer to the finger yet: a tap will do
+                // that on lift, while a drag stays anchored at the pointer's
+                // previous position and moves it by finger deltas (no snap).
                 lastPoint = point
                 touchStartPoint = point
                 accumX = 0
                 accumY = 0
-                totalMove = 0
-                lastNormalized = normalizedPoint
                 touchStartNormalized = normalizedPoint
-                onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
                 beginPendingLeft(first)
             case .pendingLeft, .left:
                 activeTouches.append(touch)
@@ -900,35 +915,31 @@ final class TouchSurfaceUIView: UIView {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = primaryTouch, touches.contains(touch) else { return }
         let point = touch.location(in: self)
+        let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
+        lastPoint = point
+
         if relative {
-            let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
-            lastPoint = point
             totalMove += abs(delta.x) + abs(delta.y)
-            accumX += delta.x * 1.6
-            accumY += delta.y * 1.6
-            let dx = Int(accumX.rounded(.towardZero))
-            let dy = Int(accumY.rounded(.towardZero))
-            if dx != 0 || dy != 0 {
-                accumX -= CGFloat(dx)
-                accumY -= CGFloat(dy)
-                onRelativeMove?(dx, dy)
-            }
+            accumulate(delta)
+            emitAccumulatedRelative()
             return
         }
 
-        let normalizedPoint = clampedNormalized(point)
-        lastNormalized = normalizedPoint
-        lastPoint = point
         switch absoluteState {
         case .pendingLeft(let pending) where pending === touch:
-            onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
+            accumulate(delta)
             if Self.isDrag(from: touchStartPoint, to: point) {
-                pressLeft(pending)
+                startRelativeDrag(pending)
             }
         case .left(let held) where held === touch:
-            onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
+            // Once a held press moves, keep the pointer where it is and send
+            // relative movement only; releasing will not warp it back either.
+            leftUsesAbsolute = false
+            accumulate(delta)
+            emitAccumulatedRelative()
         case .right:
-            onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
+            accumulate(delta)
+            emitAccumulatedRelative()
         case .pendingLeft, .left, .suppress, .idle:
             break
         }
@@ -959,13 +970,13 @@ final class TouchSurfaceUIView: UIView {
         case .right:
             // Either finger lifting ends the right-button hold.
             for touch in ending { removeActive(touch) }
-            leftPressGeneration += 1
-            onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 1, false)
+            pressGeneration += 1
+            onRelativeButton?(1, false)
             absoluteState = activeTouches.isEmpty ? .idle : .suppress
             if activeTouches.isEmpty { primaryTouch = nil }
         case .pendingLeft(let pending):
             if ending.contains(where: { $0 === pending }) {
-                leftPressGeneration += 1
+                pressGeneration += 1
                 removeActive(pending)
                 absoluteState = .idle
                 primaryTouch = nil
@@ -982,9 +993,15 @@ final class TouchSurfaceUIView: UIView {
             }
         case .left(let held):
             if ending.contains(where: { $0 === held }) {
-                leftPressGeneration += 1
+                pressGeneration += 1
                 removeActive(held)
-                onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
+                if leftUsesAbsolute {
+                    let x = touchStartNormalized.x
+                    let y = touchStartNormalized.y
+                    onAbsoluteButton?(x, y, 0, false)
+                } else {
+                    onRelativeButton?(0, false)
+                }
                 absoluteState = .idle
                 primaryTouch = nil
             }
@@ -1001,41 +1018,59 @@ final class TouchSurfaceUIView: UIView {
     }
 
     private func beginPendingLeft(_ touch: UITouch) {
-        leftPressGeneration += 1
-        let generation = leftPressGeneration
+        pressGeneration += 1
+        let generation = pressGeneration
         absoluteState = .pendingLeft(touch)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.leftPressDelay) { [weak self, weak touch] in
-            guard let self, let touch, generation == self.leftPressGeneration else { return }
-            guard case .pendingLeft(let pending) = self.absoluteState, pending === touch else { return }
-            self.pressLeft(touch)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.longPressDelay) { [weak self, weak touch] in
+            guard let self, let touch, generation == self.pressGeneration else { return }
+            self.beginAbsoluteHold(touch)
         }
     }
 
-    /// Turn a single-finger press into a held left button (drag or long press).
-    private func pressLeft(_ touch: UITouch) {
+    /// A stationary press becomes a left-button hold at the finger, so press-
+    /// and-hold works like a touchscreen. Any later movement is relative.
+    private func beginAbsoluteHold(_ touch: UITouch) {
         guard case .pendingLeft(let pending) = absoluteState, pending === touch else { return }
-        leftPressGeneration += 1
+        pressGeneration += 1
+        accumX = 0
+        accumY = 0
         absoluteState = .left(touch)
-        onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, true)
+        leftUsesAbsolute = true
+        onAbsoluteButton?(touchStartNormalized.x, touchStartNormalized.y, 0, true)
     }
 
-    /// A second finger landed while one was down: cancel/release left and hold
-    /// the right button for camera/character spin until either finger lifts.
+    /// Moving past the threshold starts a left drag from the pointer's current
+    /// position: the PC cursor never jumps to the finger, so look/rotate
+    /// cameras do not snap on touch-down.
+    private func startRelativeDrag(_ touch: UITouch) {
+        guard case .pendingLeft(let pending) = absoluteState, pending === touch else { return }
+        pressGeneration += 1
+        absoluteState = .left(touch)
+        leftUsesAbsolute = false
+        onRelativeButton?(0, true)
+        emitAccumulatedRelative()
+    }
+
+    /// A second finger landed while one was down: release left and hold the
+    /// right button at the current pointer position until either finger lifts.
     private func beginRightFromSecondFinger() {
-        leftPressGeneration += 1
+        pressGeneration += 1
         if case .left = absoluteState {
-            onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
+            if leftUsesAbsolute {
+                onAbsoluteButton?(touchStartNormalized.x, touchStartNormalized.y, 0, false)
+            } else {
+                onRelativeButton?(0, false)
+            }
         }
+        accumX = 0
+        accumY = 0
         absoluteState = .right
-        onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 1, true)
+        leftUsesAbsolute = false
+        onRelativeButton?(1, true)
     }
 
     private func normalized(_ point: CGPoint) -> CGPoint? {
         VideoFit.normalized(point, in: bounds.size, aspect: videoAspect)
-    }
-
-    private func clampedNormalized(_ point: CGPoint) -> CGPoint {
-        VideoFit.clampedNormalized(point, in: bounds.size, aspect: videoAspect)
     }
 }
 
