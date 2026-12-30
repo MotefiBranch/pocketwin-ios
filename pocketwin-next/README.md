@@ -399,8 +399,13 @@ Tap the sliders button in the stream's top bar to open the layout editor:
   and opacity. Keys accept letters, digits, `Space`, `Shift`, `Ctrl`, `Alt`,
   `Tab`, `Esc`, `Enter`, `Backspace`, arrows, `F1`-`F12` or a numeric
   virtual-key code.
-- **Undo** steps back through edits; **Presets** loads
-  *Post Nut Calamity*, *Standard*, the game default, or clears the layout.
+- **Undo** steps back through edits. **Save Preset** prompts for a name and
+  stores a snapshot of the current layout under App Support
+  `PocketWinNext/Presets/<id>.json`; saving under an existing name updates
+  that preset. **Presets** lists **My Presets** (custom saved layouts, reusable
+  on any game, with a delete submenu) before the built-in *Post Nut Calamity*,
+  *Standard* and game-default layouts; the menu can also save the current
+  layout or clear all widgets.
 - **Export** writes the profile as JSON through the system share sheet;
   **Import** reads a profile JSON from Files. Imported profiles are sanitised
   (clamped geometry, duplicate IDs replaced, at most 80 widgets).
@@ -412,8 +417,8 @@ Tap the sliders button in the stream's top bar to open the layout editor:
 iOS unit tests (`PocketWinNextTests`) cover endpoint normalisation, metadata
 decoding/fallback rules, Keychain round-trip, virtual-key/chord parsing,
 widget clamping, D-pad/Joystick finger-position directions, the *Post Nut
-Calamity* preset, profile store/export/import round-trip and editor
-mutations/undo. They need macOS/Xcode to run and are
+Calamity* preset, profile store/export/import round-trip, custom preset
+store save/update/delete and editor mutations/undo. They need macOS/Xcode to run and are
 wired into the `PocketWinNext` scheme. GitHub Actions workflow
 `.github/workflows/build-pocketwin-next.yml` runs the bridge tests, the
 simulator XCTests and builds `PocketWinNext-unsigned.ipa`.

@@ -40,6 +40,10 @@ struct StreamView: View {
     @StateObject private var stream = StreamSession()
     @StateObject private var editor: TouchProfileEditor
     private let profileStore: TouchProfileStore
+    private let presetStore: TouchPresetStore
+    @State private var savedPresets: [TouchProfile]
+    @State private var showSavePresetPrompt = false
+    @State private var presetNameDraft = ""
     @State private var lastCursor = CGPoint(x: 0.5, y: 0.5)
     @State private var keyboardText = ""
     @State private var lastTypedCount = 0
@@ -57,6 +61,9 @@ struct StreamView: View {
         self.endpoint = endpoint
         let store = TouchProfileStore()
         self.profileStore = store
+        let presetStore = TouchPresetStore()
+        self.presetStore = presetStore
+        _savedPresets = State(initialValue: presetStore.loadAll())
         let initial = store.load(gameID: game.id) ?? TouchProfile.preset(for: game)
         _editor = StateObject(wrappedValue: TouchProfileEditor(profile: initial))
     }
@@ -151,7 +158,7 @@ struct StreamView: View {
             }
         }
         .alert(
-            "Touch profile",
+            "Touch controls",
             isPresented: Binding(
                 get: { profileAlert != nil },
                 set: { if !$0 { profileAlert = nil } }
@@ -427,32 +434,10 @@ struct StreamView: View {
                 } label: {
                     editorPillLabel("plus", "Add")
                 }
-                Menu {
-                    Button {
-                        applyPreset(TouchProfile.postNutCalamityPreset())
-                    } label: {
-                        Label("Post Nut Calamity", systemImage: "gamecontroller")
-                    }
-                    Button {
-                        applyPreset(TouchProfile.standardPreset())
-                    } label: {
-                        Label("Standard", systemImage: "gamecontroller")
-                    }
-                    Button {
-                        applyPreset(TouchProfile.preset(for: game))
-                    } label: {
-                        Label("Reset to game preset", systemImage: "arrow.counterclockwise")
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        editor.clearWidgets()
-                        selectedWidgetID = nil
-                    } label: {
-                        Label("Clear all widgets", systemImage: "trash")
-                    }
-                } label: {
-                    editorPillLabel("square.stack.3d.up", "Presets")
+                editorPill("bookmark.fill", "Save Preset") {
+                    beginSavingPreset()
                 }
+                presetsMenu
                 editorPill("square.and.arrow.up", "Export") {
                     exportDocument = TouchProfileDocument(profile: editor.profile)
                     showProfileExporter = true
@@ -468,6 +453,83 @@ struct StreamView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.black.opacity(0.62))
         )
+        .alert("Save Preset", isPresented: $showSavePresetPrompt) {
+            TextField("Preset name", text: $presetNameDraft)
+            Button("Save") {
+                saveCurrentAsPreset(named: presetNameDraft)
+            }
+            .disabled(presetNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Saves a copy of this layout that you can load for any game from Presets.")
+        }
+    }
+
+    private var presetsMenu: some View {
+        Menu {
+            presetsMenuContent
+        } label: {
+            editorPillLabel("square.stack.3d.up", "Presets")
+        }
+    }
+
+    @ViewBuilder
+    private var presetsMenuContent: some View {
+        Button {
+            beginSavingPreset()
+        } label: {
+            Label("Save Current as Preset…", systemImage: "bookmark.fill")
+        }
+        Divider()
+        if savedPresets.isEmpty {
+            Text("No saved presets yet")
+        } else {
+            Section("My Presets") {
+                ForEach(savedPresets) { preset in
+                    Button {
+                        applyPreset(preset)
+                    } label: {
+                        Label(preset.name, systemImage: "bookmark")
+                    }
+                }
+            }
+            Menu {
+                ForEach(savedPresets) { preset in
+                    Button(role: .destructive) {
+                        deleteSavedPreset(preset)
+                    } label: {
+                        Label(preset.name, systemImage: "trash")
+                    }
+                }
+            } label: {
+                Label("Delete Saved Preset", systemImage: "trash")
+            }
+        }
+        Divider()
+        Section("Built-in") {
+            Button {
+                applyPreset(TouchProfile.postNutCalamityPreset())
+            } label: {
+                Label("Post Nut Calamity", systemImage: "gamecontroller")
+            }
+            Button {
+                applyPreset(TouchProfile.standardPreset())
+            } label: {
+                Label("Standard", systemImage: "gamecontroller")
+            }
+            Button {
+                applyPreset(TouchProfile.preset(for: game))
+            } label: {
+                Label("Reset to game preset", systemImage: "arrow.counterclockwise")
+            }
+        }
+        Divider()
+        Button(role: .destructive) {
+            editor.clearWidgets()
+            selectedWidgetID = nil
+        } label: {
+            Label("Clear all widgets", systemImage: "trash")
+        }
     }
 
     private func editorPillLabel(_ systemName: String, _ title: String) -> some View {
@@ -508,7 +570,7 @@ struct StreamView: View {
                     Text("Tap a control to select it")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text("Drag to move, drag the purple corner to resize. Add or load a preset above, then tap Done to play.")
+                    Text("Drag to move, drag the purple corner to resize. Add, save, or load a preset above, then tap Done to play.")
                         .font(.caption)
                         .foregroundStyle(Color.pwMuted)
                         .multilineTextAlignment(.center)
@@ -546,6 +608,36 @@ struct StreamView: View {
     private func applyPreset(_ preset: TouchProfile) {
         editor.applyPreset(preset)
         selectedWidgetID = nil
+    }
+
+    private func beginSavingPreset() {
+        let current = editor.profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !current.isEmpty,
+           savedPresets.contains(where: { $0.name.caseInsensitiveCompare(current) == .orderedSame }) {
+            presetNameDraft = current
+        } else {
+            presetNameDraft = current.isEmpty ? "My Preset" : "\(current) Custom"
+        }
+        showSavePresetPrompt = true
+    }
+
+    private func saveCurrentAsPreset(named name: String) {
+        do {
+            let saved = try presetStore.save(editor.profile, named: name)
+            savedPresets = presetStore.loadAll()
+            profileAlert = "Saved preset \"\(saved.name)\". Load it any time from Presets."
+        } catch {
+            profileAlert = "Could not save the preset: \(error.localizedDescription)"
+        }
+    }
+
+    private func deleteSavedPreset(_ preset: TouchProfile) {
+        do {
+            try presetStore.delete(preset)
+            savedPresets = presetStore.loadAll()
+        } catch {
+            profileAlert = "Could not delete the preset: \(error.localizedDescription)"
+        }
     }
 
     private func saveProfile() {

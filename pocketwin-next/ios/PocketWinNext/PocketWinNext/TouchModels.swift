@@ -468,6 +468,88 @@ struct TouchProfileStore {
     }
 }
 
+enum TouchPresetError: LocalizedError {
+    case emptyName
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyName: return "Enter a name for the preset."
+        }
+    }
+}
+
+/// User-created presets saved as individual JSON files so the current layout
+/// can be named, reused on other games, updated and removed later.
+struct TouchPresetStore {
+    let directory: URL
+
+    init(directory: URL? = nil) {
+        if let directory {
+            self.directory = directory
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            self.directory = base
+                .appendingPathComponent("PocketWinNext", isDirectory: true)
+                .appendingPathComponent("Presets", isDirectory: true)
+        }
+    }
+
+    private func url(for id: UUID) -> URL {
+        directory.appendingPathComponent(id.uuidString.lowercased() + ".json", isDirectory: false)
+    }
+
+    func loadAll() -> [TouchProfile] {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        var presets: [TouchProfile] = []
+        for url in urls where url.pathExtension.lowercased() == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let preset = try? TouchProfile.decode(data) else { continue }
+            presets.append(preset)
+        }
+        return presets.sorted {
+            let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+            if order == .orderedSame {
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            return order == .orderedAscending
+        }
+    }
+
+    /// Save a snapshot of the current layout under a user-chosen name.
+    /// Saving under an existing name (case-insensitive) updates that preset.
+    @discardableResult
+    func save(_ profile: TouchProfile, named rawName: String) throws -> TouchProfile {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw TouchPresetError.emptyName }
+        let existing = loadAll().first {
+            $0.name.compare(name, options: .caseInsensitive) == .orderedSame
+        }
+        var copy = profile
+        copy.id = existing?.id ?? UUID()
+        copy.name = name
+        copy.touch()
+        copy = copy.sanitized()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try copy.exportData()
+        try data.write(to: url(for: copy.id), options: .atomic)
+        return copy
+    }
+
+    func delete(_ preset: TouchProfile) throws {
+        let target = url(for: preset.id)
+        if FileManager.default.fileExists(atPath: target.path) {
+            try FileManager.default.removeItem(at: target)
+        }
+    }
+}
+
 final class TouchProfileEditor: ObservableObject {
     @Published var profile: TouchProfile
     @Published private(set) var canUndo: Bool = false

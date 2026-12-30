@@ -293,6 +293,32 @@ final class PocketWinNextTests: XCTestCase {
         XCTAssertThrowsError(try TouchProfile.decode(Data("not json".utf8)))
     }
 
+    func testCustomPresetStoreSavesLoadsUpdatesAndDeletes() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pocketwin-presets-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = TouchPresetStore(directory: directory)
+
+        var layout = TouchProfile.standardPreset()
+        layout.widgets[0].x = 0.1
+        let saved = try store.save(layout, named: "  My Dash Layout  ")
+        XCTAssertEqual(saved.name, "My Dash Layout")
+        XCTAssertEqual(store.loadAll().map(\.name), ["My Dash Layout"])
+        XCTAssertEqual(store.loadAll()[0].widgets[0].x, 0.1, accuracy: 0.0001)
+        XCTAssertThrowsError(try store.save(layout, named: "   "))
+
+        // Saving under the same name updates the existing preset file.
+        var changed = saved
+        changed.widgets[0].x = 0.2
+        let updated = try store.save(changed, named: "my dash layout")
+        XCTAssertEqual(updated.id, saved.id)
+        XCTAssertEqual(store.loadAll().count, 1)
+        XCTAssertEqual(store.loadAll()[0].widgets[0].x, 0.2, accuracy: 0.0001)
+
+        try store.delete(updated)
+        XCTAssertTrue(store.loadAll().isEmpty)
+    }
+
     func testTouchProfileEditorPresetsUndoAndMutations() {
         let editor = TouchProfileEditor(profile: TouchProfile.standardPreset())
         let initialCount = editor.profile.widgets.count
