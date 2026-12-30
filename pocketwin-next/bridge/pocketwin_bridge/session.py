@@ -282,7 +282,11 @@ class StreamSession:
 
             elapsed = time.perf_counter() - started
             if elapsed < interval:
-                self._stop.wait(interval - elapsed)
+                # time.sleep uses Python's high-resolution Windows timer while
+                # threading.Event.wait rounds sub-ms timeouts up to the ~15.6 ms
+                # system tick. Waiting on the event here capped a 30 fps loop at
+                # ~25 fps whenever capture finished a few ms early.
+                time.sleep(interval - elapsed)
 
     def _window_still_valid(self, window: WindowInfo) -> bool:
         # The backend returns None from find_window once the window is gone;

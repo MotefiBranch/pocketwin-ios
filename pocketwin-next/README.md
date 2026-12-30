@@ -358,7 +358,10 @@ Windows audio implementation notes:
   JPEG-encoded with OpenCV in C++ (Pillow remains the fallback). On a 1920x1080
   *Vampi Flasher* window this cut the full hidden capture path from ~60-90 ms
   (~11-18 fps, the old Pillow encode path) to ~25 ms (~30 fps). Capture runs
-  outside the input lock so phone clicks never wait on a frame.
+  outside the input lock so phone clicks never wait on a frame, and the loop
+  paces with `time.sleep` (Python's high-resolution Windows timer) instead of
+  `threading.Event.wait`, which rounded short waits up to the ~15.6 ms system
+  tick and held a 30 fps target near 25 fps.
 - The phone's stream top bar has a lock button (`lock.fill`) between the
   keyboard and layout-editor buttons; it replaces the old pointer/look toggle
   (background touches are always absolute pointer input, while layout
