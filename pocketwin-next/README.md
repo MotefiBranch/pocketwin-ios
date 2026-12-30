@@ -428,22 +428,36 @@ Tap the sliders button in the stream's top bar to open the layout editor:
   **Import** reads a profile JSON from Files. Imported profiles are sanitised
   (clamped geometry, duplicate IDs replaced, at most 80 widgets).
 - **Done** saves the profile and returns to play mode; leaving the editor via
-  Back also saves it. Widgets never swallow touches outside their own bounds,
+  Back also saves it. The bottom inspector's **Touch Surface** picker chooses
+  one of the three touch-surface modes below. Widgets never swallow touches
+  outside their own bounds,
   so the rest of the screen remains the pointer surface and PC keyboard/mouse
   stay untouched.
 - Touches are mapped against the exact aspect-fit **video rectangle** (the
   same `VideoFit` geometry used to draw the game frame), not the whole screen.
   Letterbox bars are ignored for taps, so clicks land on the intended game
-  pixel instead of being shifted toward the centre on wider iPhones. On the
-  main touch surface, a **tap** is a left click at the finger's game pixel and
-  a **stationary press** holds the left button there (press-and-hold). A
-  one-finger **drag** holds the left button but moves the pointer relatively
-  from its previous position instead of warping to the finger, so camera /
-  character look does not snap at touch-down. Two fingers held and dragged
-  press the **right** mouse button and move relatively the same way (spin
-  character / rotate camera, as PC right-drag does), releasing when either
-  finger lifts; a short chord window keeps two fingers landing together from
-  sending a stray left click. A cancelled touch never clicks.
+  pixel instead of being shifted toward the centre on wider iPhones. Each
+  touch profile has a **Touch Surface** mode (picked in the editor's bottom
+  inspector, saved/exported with the profile; older profiles default to
+  hybrid), inspired by VoidLink's touch modes:
+  - **Touchscreen + look** (default, `hybrid`): a **tap** is a left click at
+    the finger's game pixel; a **stationary press** holds the left button
+    there (press-and-hold); a one-finger **drag** holds left and moves
+    relatively from the pointer's previous position instead of warping to
+    the finger, so look does not snap at touch-down. Two fingers held and
+    dragged press the **right** mouse button and move relatively from the
+    current pointer position (spin character / rotate camera, as PC
+    right-drag does), releasing when either finger lifts. A short chord
+    window keeps two fingers landing together from sending a stray left
+    click.
+  - **Trackpad** (`trackpad`): the pointer never jumps to the finger.
+    One-finger drag = hover/move; tap = left click; double-tap and drag =
+    hold left (tap-drag) until lift; two-finger tap = right click; two-finger
+    drag = hold right and look. Three or more fingers are ignored.
+  - **Direct touchscreen** (`direct`): every touch warps to the finger and
+    drags with the left button held (no relative look; use the LOOK trackpad
+    or a RIGHT button widget for camera rotation).
+  A cancelled touch never clicks or leaves a button held.
 - Tap the **eye-slash** button in the stream top bar to hide all on-screen UI
   (top bar, touch widgets, keyboard) while keeping the game touch surface
   live. A small **eye** button appears in a letterbox bar (off the game image

@@ -276,25 +276,86 @@ struct TouchWidget: Codable, Identifiable, Equatable {
     }
 }
 
+/// How touches on the game image (outside widgets) drive the PC mouse,
+/// modelled after the touch modes popularised by VoidLink/Moonlight.
+enum TouchSurfaceMode: String, Codable, CaseIterable, Identifiable {
+    /// Tap = click at the finger, stationary press = absolute button hold,
+    /// drag = relative pointer movement so look/rotate does not snap. Two
+    /// fingers hold the right button and move relative.
+    case hybrid
+    /// Every touch moves the cursor relatively from where it was, like a
+    /// laptop trackpad: tap = left click, double-tap-drag = left hold,
+    /// two-finger tap = right click, two-finger drag = right-button look.
+    /// The pointer never jumps to the finger.
+    case trackpad
+    /// Direct 1:1 touchscreen: every touch warps to the finger and drags with
+    /// the left button held. No right-drag gesture (use LOOK or right widget).
+    case direct
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .hybrid: return "Touchscreen + look"
+        case .trackpad: return "Trackpad"
+        case .direct: return "Direct touchscreen"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .hybrid:
+            return "Tap clicks at the finger; a stationary press holds left there; drags move from the previous pointer position; two-finger drag holds right-click (spin/look)."
+        case .trackpad:
+            return "Pointer always moves relatively from where it was: tap = left click, double-tap-drag = left hold, two-finger tap = right click, two-finger drag = right-button look. Nothing jumps to the finger."
+        case .direct:
+            return "Touchscreen: cursor lands at the finger and drags left-click. No relative look; use a LOOK trackpad or RIGHT button for camera rotation."
+        }
+    }
+}
+
+enum TouchStyle {
+    static func dragThreshold(for mode: TouchSurfaceMode) -> CGFloat {
+        switch mode {
+        case .hybrid: return 10
+        case .trackpad: return 6
+        case .direct: return 10
+        }
+    }
+
+    static func dragSensitivity(for mode: TouchSurfaceMode) -> CGFloat {
+        switch mode {
+        case .hybrid: return 1.6
+        case .trackpad: return 1.8
+        case .direct: return 1.0
+        }
+    }
+}
+
 struct TouchProfile: Codable, Identifiable, Equatable {
     var id: UUID
     var name: String
     var version: Int
     var updatedAt: String
     var widgets: [TouchWidget]
+    /// Touch handling for the game image outside widgets. Legacy profiles
+    /// decode as `.hybrid`.
+    var surfaceMode: TouchSurfaceMode
 
     init(
         id: UUID = UUID(),
         name: String,
         version: Int = 1,
         updatedAt: String = TouchProfile.now(),
-        widgets: [TouchWidget]
+        widgets: [TouchWidget],
+        surfaceMode: TouchSurfaceMode = .hybrid
     ) {
         self.id = id
         self.name = name
         self.version = version
         self.updatedAt = updatedAt
         self.widgets = widgets
+        self.surfaceMode = surfaceMode
     }
 
     init(from decoder: Decoder) throws {
@@ -304,6 +365,7 @@ struct TouchProfile: Codable, Identifiable, Equatable {
         version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
         updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt) ?? TouchProfile.now()
         widgets = try container.decodeIfPresent([TouchWidget].self, forKey: .widgets) ?? []
+        surfaceMode = try container.decodeIfPresent(TouchSurfaceMode.self, forKey: .surfaceMode) ?? .hybrid
     }
 
     static func now() -> String {
@@ -631,6 +693,13 @@ final class TouchProfileEditor: ObservableObject {
         guard !profile.widgets.isEmpty else { return }
         pushUndo()
         profile.widgets.removeAll()
+        profile.touch()
+    }
+
+    func setSurfaceMode(_ mode: TouchSurfaceMode) {
+        guard profile.surfaceMode != mode else { return }
+        pushUndo()
+        profile.surfaceMode = mode
         profile.touch()
     }
 }

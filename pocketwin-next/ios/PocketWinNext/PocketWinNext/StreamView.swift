@@ -88,6 +88,7 @@ struct StreamView: View {
             TouchSurfaceView(
                 relative: false,
                 videoAspect: videoAspect,
+                surfaceMode: editor.profile.surfaceMode,
                 onAbsoluteMove: { x, y in
                     lastCursor = CGPoint(x: x, y: y)
                     stream.movePointer(x: Double(x), y: Double(y))
@@ -630,23 +631,26 @@ struct StreamView: View {
     }
 
     private var editorInspector: some View {
-        Group {
-            if let id = selectedWidgetID, editor.widget(id: id) != nil {
-                WidgetInspector(editor: editor, id: id) {
-                    editor.removeWidget(id: id)
-                    selectedWidgetID = nil
+        VStack(spacing: 10) {
+            surfaceModePicker
+            Group {
+                if let id = selectedWidgetID, editor.widget(id: id) != nil {
+                    WidgetInspector(editor: editor, id: id) {
+                        editor.removeWidget(id: id)
+                        selectedWidgetID = nil
+                    }
+                } else {
+                    VStack(spacing: 4) {
+                        Text("Tap a control to select it")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text("Drag to move, drag the purple corner to resize. Add, save, or load a preset above, then tap Done to play.")
+                            .font(.caption)
+                            .foregroundStyle(Color.pwMuted)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.vertical, 6)
                 }
-            } else {
-                VStack(spacing: 4) {
-                    Text("Tap a control to select it")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                    Text("Drag to move, drag the purple corner to resize. Add, save, or load a preset above, then tap Done to play.")
-                        .font(.caption)
-                        .foregroundStyle(Color.pwMuted)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(.vertical, 6)
             }
         }
         .padding(12)
@@ -659,6 +663,48 @@ struct StreamView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Color.white.opacity(0.10), lineWidth: 1)
         )
+    }
+
+    /// Picks how the game image (outside widgets) drives the mouse. Inspired
+    /// by VoidLink's per-profile touch modes.
+    private var surfaceModePicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "hand.tap")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.pwAccent)
+                Text("TOUCH SURFACE")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.pwMuted)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 6) {
+                ForEach(TouchSurfaceMode.allCases) { mode in
+                    let selected = editor.profile.surfaceMode == mode
+                    Button {
+                        editor.setSurfaceMode(mode)
+                    } label: {
+                        Text(mode.title)
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(selected ? Color.black : Color.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(selected ? Color.pwAccent : Color.white.opacity(0.10))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Touch surface mode: \(mode.title)")
+                }
+            }
+            Text(editor.profile.surfaceMode.detail)
+                .font(.caption2)
+                .foregroundStyle(Color.pwMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func beginEditing() {
@@ -784,6 +830,7 @@ struct StreamView: View {
 struct TouchSurfaceView: UIViewRepresentable {
     var relative: Bool
     var videoAspect: CGFloat = 16.0 / 9.0
+    var surfaceMode: TouchSurfaceMode = .hybrid
     var onAbsoluteMove: (CGFloat, CGFloat) -> Void
     var onAbsoluteButton: (CGFloat, CGFloat, Int, Bool) -> Void
     var onRelativeMove: (Int, Int) -> Void
@@ -799,6 +846,7 @@ struct TouchSurfaceView: UIViewRepresentable {
     func updateUIView(_ uiView: TouchSurfaceUIView, context: Context) {
         uiView.relative = relative
         uiView.videoAspect = videoAspect
+        uiView.surfaceMode = surfaceMode
         uiView.onAbsoluteMove = onAbsoluteMove
         uiView.onAbsoluteButton = onAbsoluteButton
         uiView.onRelativeMove = onRelativeMove
@@ -809,37 +857,53 @@ struct TouchSurfaceView: UIViewRepresentable {
 final class TouchSurfaceUIView: UIView {
     var relative = false
     var videoAspect: CGFloat = 16.0 / 9.0
+    var surfaceMode: TouchSurfaceMode = .hybrid
     var onAbsoluteMove: ((CGFloat, CGFloat) -> Void)?
     var onAbsoluteButton: ((CGFloat, CGFloat, Int, Bool) -> Void)?
     var onRelativeMove: ((Int, Int) -> Void)?
     var onRelativeButton: ((Int, Bool) -> Void)?
 
-    /// One-finger movement beyond this starts a drag / look gesture.
+    /// One-finger movement beyond this turns a press into a drag / look gesture.
     static let dragThreshold: CGFloat = 10
     /// Stationary press duration before holding the left button at the finger.
     static let longPressDelay: TimeInterval = 0.05
-    /// Finger-point to mouse-pixel scale for relative drags (same as LOOK pad).
-    static let dragSensitivity: CGFloat = 1.6
+    /// Taps closer together than this (and near each other) start a tap-drag
+    /// in trackpad mode, like a laptop trackpad.
+    static let doubleTapInterval: TimeInterval = 0.35
+    static let doubleTapDistance: CGFloat = 60
 
-    private enum AbsoluteState {
+    private enum SurfaceState {
         case idle
         case pendingLeft(UITouch)
         case left(UITouch)
         case right
+        case direct(UITouch)
+        case trackpadSingle(UITouch)
+        case trackpadLeft(UITouch)
+        case trackpadMulti
+        case trackpadRight
+        /// A finger is still down after a gesture finished (right drag, tap
+        /// chord, etc.); ignore all touches until the surface is clear.
         case suppress
     }
 
     private weak var primaryTouch: UITouch?
     private var activeTouches: [UITouch] = []
-    private var absoluteState: AbsoluteState = .idle
+    private var surfaceState: SurfaceState = .idle
     private var pressGeneration = 0
     private var leftUsesAbsolute = false
     private var lastPoint = CGPoint.zero
+    private var touchStartPoint = CGPoint.zero
+    private var touchStartNormalized = CGPoint(x: 0.5, y: 0.5)
+    private var lastNormalized = CGPoint(x: 0.5, y: 0.5)
     private var accumX: CGFloat = 0
     private var accumY: CGFloat = 0
     private var totalMove: CGFloat = 0
-    private var touchStartPoint = CGPoint.zero
-    private var touchStartNormalized = CGPoint(x: 0.5, y: 0.5)
+    private var trackpadMoved = false
+    private var lastTapTime: TimeInterval = 0
+    private var lastTapPoint = CGPoint.zero
+    private var delayedTapButton: Int?
+    private var delayedTapRelease: DispatchWorkItem?
 
     /// Whether movement from a touch-down point has become a drag.
     static func isDrag(from start: CGPoint, to point: CGPoint, threshold: CGFloat = dragThreshold) -> Bool {
@@ -854,12 +918,24 @@ final class TouchSurfaceUIView: UIView {
         activeTouches.removeAll { $0 === touch }
     }
 
-    private func accumulate(_ delta: CGPoint) {
-        accumX += delta.x * Self.dragSensitivity
-        accumY += delta.y * Self.dragSensitivity
+    private func centroid(of touches: [UITouch]) -> CGPoint {
+        guard !touches.isEmpty else { return lastPoint }
+        var sum = CGPoint.zero
+        for touch in touches {
+            let point = touch.location(in: self)
+            sum.x += point.x
+            sum.y += point.y
+        }
+        return CGPoint(x: sum.x / CGFloat(touches.count), y: sum.y / CGFloat(touches.count))
     }
 
-    private func emitAccumulatedRelative() {
+    private func accumulate(_ delta: CGPoint) {
+        let sensitivity = TouchStyle.dragSensitivity(for: surfaceMode)
+        accumX += delta.x * sensitivity
+        accumY += delta.y * sensitivity
+    }
+
+    private func emitRelativeMove() {
         let dx = Int(accumX.rounded(.towardZero))
         let dy = Int(accumY.rounded(.towardZero))
         guard dx != 0 || dy != 0 else { return }
@@ -867,6 +943,43 @@ final class TouchSurfaceUIView: UIView {
         accumY -= CGFloat(dy)
         onRelativeMove?(dx, dy)
     }
+
+    /// A quick tap button pair held briefly so a game frame never misses it.
+    private func sendRelativeClick(_ button: Int) {
+        releasePendingRelativeTap()
+        onRelativeButton?(button, true)
+        delayedTapButton = button
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.delayedTapButton == button else { return }
+            self.delayedTapButton = nil
+            self.delayedTapRelease = nil
+            self.onRelativeButton?(button, false)
+        }
+        delayedTapRelease = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: work)
+    }
+
+    private func releasePendingRelativeTap() {
+        guard let button = delayedTapButton else { return }
+        delayedTapRelease?.cancel()
+        delayedTapRelease = nil
+        delayedTapButton = nil
+        onRelativeButton?(button, false)
+    }
+
+    private func resetSurface() {
+        pressGeneration += 1
+        surfaceState = .idle
+        primaryTouch = nil
+        activeTouches.removeAll()
+        accumX = 0
+        accumY = 0
+        totalMove = 0
+        trackpadMoved = false
+        leftUsesAbsolute = false
+    }
+
+    // MARK: - Touch entry points
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let newTouches = touches.filter { !hasActive($0) }
@@ -882,78 +995,48 @@ final class TouchSurfaceUIView: UIView {
                 continue
             }
 
-            // Touches in the letterbox bars have no game pixel underneath.
+            // The game frame is aspect-fit; touches in the black letterbox
+            // bars have no game pixel underneath, so they are ignored.
             guard let normalizedPoint = normalized(point) else { continue }
 
-            switch absoluteState {
-            case .suppress, .right:
-                // Extra fingers during/after a right-drag gesture stay inert
-                // until every finger has lifted.
-                activeTouches.append(touch)
-            case .idle:
-                activeTouches.append(touch)
-                guard activeTouches.count == 1, let first = activeTouches.first else { continue }
-                primaryTouch = first
-                // Do not warp the PC pointer to the finger yet: a tap will do
-                // that on lift, while a drag stays anchored at the pointer's
-                // previous position and moves it by finger deltas (no snap).
-                lastPoint = point
-                touchStartPoint = point
-                accumX = 0
-                accumY = 0
-                touchStartNormalized = normalizedPoint
-                beginPendingLeft(first)
-            case .pendingLeft, .left:
-                activeTouches.append(touch)
-                if activeTouches.count >= 2 {
-                    beginRightFromSecondFinger()
-                }
+            if surfaceMode == .trackpad {
+                handleTrackpadBegan(touch, at: point)
+            } else {
+                handleTouchscreenBegan(touch, at: point, normalizedPoint: normalizedPoint)
             }
         }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = primaryTouch, touches.contains(touch) else { return }
-        let point = touch.location(in: self)
-        let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
-        lastPoint = point
-
         if relative {
+            guard let touch = primaryTouch, touches.contains(touch) else { return }
+            let point = touch.location(in: self)
+            let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
+            lastPoint = point
             totalMove += abs(delta.x) + abs(delta.y)
-            accumulate(delta)
-            emitAccumulatedRelative()
+            accumX += delta.x * 1.6
+            accumY += delta.y * 1.6
+            emitRelativeMove()
             return
         }
-
-        switch absoluteState {
-        case .pendingLeft(let pending) where pending === touch:
-            accumulate(delta)
-            if Self.isDrag(from: touchStartPoint, to: point) {
-                startRelativeDrag(pending)
-            }
-        case .left(let held) where held === touch:
-            // Once a held press moves, keep the pointer where it is and send
-            // relative movement only; releasing will not warp it back either.
-            leftUsesAbsolute = false
-            accumulate(delta)
-            emitAccumulatedRelative()
-        case .right:
-            accumulate(delta)
-            emitAccumulatedRelative()
-        case .pendingLeft, .left, .suppress, .idle:
-            break
+        if surfaceMode == .trackpad {
+            guard touches.contains(where: { hasActive($0) }) else { return }
+            handleTrackpadMoved()
+        } else {
+            guard let touch = primaryTouch, touches.contains(touch) else { return }
+            handleTouchscreenMoved(touch)
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        handleTouchesEnded(touches, cancelled: false)
+        handleEnded(touches, cancelled: false)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        handleTouchesEnded(touches, cancelled: true)
+        handleEnded(touches, cancelled: true)
     }
 
-    private func handleTouchesEnded(_ touches: Set<UITouch>, cancelled: Bool) {
+    private func handleEnded(_ touches: Set<UITouch>, cancelled: Bool) {
         if relative {
             guard let touch = primaryTouch, touches.contains(touch) else { return }
             if !cancelled && totalMove < 12 {
@@ -963,26 +1046,151 @@ final class TouchSurfaceUIView: UIView {
             primaryTouch = nil
             return
         }
+        if surfaceMode == .trackpad {
+            handleTrackpadEnded(touches, cancelled: cancelled)
+        } else {
+            handleTouchscreenEnded(touches, cancelled: cancelled)
+        }
+    }
 
+    // MARK: - Touchscreen modes (.hybrid and .direct)
+
+    private func handleTouchscreenBegan(_ touch: UITouch, at point: CGPoint, normalizedPoint: CGPoint) {
+        switch surfaceState {
+        case .idle:
+            activeTouches.append(touch)
+            guard activeTouches.count == 1, let first = activeTouches.first else { return }
+            primaryTouch = first
+            lastPoint = point
+            touchStartPoint = point
+            accumX = 0
+            accumY = 0
+            trackpadMoved = false
+            let clamped = clampedNormalized(point)
+            touchStartNormalized = clamped
+            lastNormalized = clamped
+            if surfaceMode == .direct {
+                surfaceState = .direct(first)
+                onAbsoluteMove?(clamped.x, clamped.y)
+                onAbsoluteButton?(clamped.x, clamped.y, 0, true)
+            } else {
+                // Do not warp the PC pointer to the finger yet: a tap clicks at
+                // the finger on lift, a stationary press holds left there, and
+                // a drag moves relatively from the pointer's previous position.
+                surfaceState = .pendingLeft(first)
+                beginPressTimer(first)
+            }
+        case .pendingLeft, .left:
+            activeTouches.append(touch)
+            if activeTouches.count >= 2 {
+                beginRightButtonGesture()
+            }
+        case .right, .suppress, .direct:
+            activeTouches.append(touch)
+        case .trackpadSingle, .trackpadLeft, .trackpadMulti, .trackpadRight:
+            // Unreachable while in a touchscreen mode; reset cleanly.
+            activeTouches.append(touch)
+        }
+    }
+
+    private func handleTouchscreenMoved(_ touch: UITouch) {
+        let point = touch.location(in: self)
+        let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
+        lastPoint = point
+        let normalizedPoint = clampedNormalized(point)
+        lastNormalized = normalizedPoint
+        switch surfaceState {
+        case .pendingLeft(let pending) where pending === touch:
+            if Self.isDrag(from: touchStartPoint, to: point, threshold: TouchStyle.dragThreshold(for: surfaceMode)) {
+                pressGeneration += 1
+                accumX = 0
+                accumY = 0
+                leftUsesAbsolute = false
+                surfaceState = .left(touch)
+                onRelativeButton?(0, true)
+                accumulate(delta)
+                emitRelativeMove()
+            }
+        case .left(let held) where held === touch:
+            // A press-and-hold that starts moving continues as a relative drag
+            // (the pointer does not snap back to the finger).
+            if leftUsesAbsolute {
+                leftUsesAbsolute = false
+                accumX = 0
+                accumY = 0
+            }
+            accumulate(delta)
+            emitRelativeMove()
+        case .right:
+            accumulate(delta)
+            emitRelativeMove()
+        case .direct(let held) where held === touch:
+            onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
+        default:
+            break
+        }
+    }
+
+    private func beginPressTimer(_ touch: UITouch) {
+        pressGeneration += 1
+        let generation = pressGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.longPressDelay) { [weak self, weak touch] in
+            guard let self, let touch, generation == self.pressGeneration else { return }
+            self.beginAbsoluteHold(touch)
+        }
+    }
+
+    /// A stationary press holds the left button at the finger, so press-and-
+    /// hold works like a touchscreen. Any later movement is relative.
+    private func beginAbsoluteHold(_ touch: UITouch) {
+        guard case .pendingLeft(let pending) = surfaceState, pending === touch else { return }
+        pressGeneration += 1
+        accumX = 0
+        accumY = 0
+        leftUsesAbsolute = true
+        surfaceState = .left(touch)
+        onAbsoluteButton?(touchStartNormalized.x, touchStartNormalized.y, 0, true)
+    }
+
+    /// A second finger landed while one was down: hold the right mouse button
+    /// and move relatively from the current pointer position until a lift.
+    private func beginRightButtonGesture() {
+        pressGeneration += 1
+        if case .left = surfaceState {
+            if leftUsesAbsolute {
+                onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
+            } else {
+                onRelativeButton?(0, false)
+            }
+        }
+        accumX = 0
+        accumY = 0
+        leftUsesAbsolute = false
+        surfaceState = .right
+        onRelativeButton?(1, true)
+    }
+
+    private func handleTouchscreenEnded(_ touches: Set<UITouch>, cancelled: Bool) {
         let ending = touches.filter { hasActive($0) }
         guard !ending.isEmpty else { return }
-        switch absoluteState {
+        switch surfaceState {
         case .right:
-            // Either finger lifting ends the right-button hold.
+            // Either finger lifting ends the right-button hold; any other
+            // finger stays inert until it also lifts.
             for touch in ending { removeActive(touch) }
             pressGeneration += 1
             onRelativeButton?(1, false)
-            absoluteState = activeTouches.isEmpty ? .idle : .suppress
-            if activeTouches.isEmpty { primaryTouch = nil }
+            if activeTouches.isEmpty {
+                resetSurface()
+            } else {
+                surfaceState = .suppress
+            }
         case .pendingLeft(let pending):
             if ending.contains(where: { $0 === pending }) {
                 pressGeneration += 1
-                removeActive(pending)
-                absoluteState = .idle
-                primaryTouch = nil
                 if !cancelled {
-                    // Quick tap: click at the original touch-down point. Hold
-                    // the button briefly so a game frame never misses the pair.
+                    // Quick tap: left click at the original touch-down point.
+                    // Hold the button briefly so a game frame never misses it.
                     let x = touchStartNormalized.x
                     let y = touchStartNormalized.y
                     onAbsoluteButton?(x, y, 0, true)
@@ -990,87 +1198,236 @@ final class TouchSurfaceUIView: UIView {
                         self?.onAbsoluteButton?(x, y, 0, false)
                     }
                 }
+                removeActive(pending)
+                if activeTouches.isEmpty {
+                    resetSurface()
+                } else {
+                    surfaceState = .suppress
+                }
+            } else {
+                for touch in ending { removeActive(touch) }
+                if activeTouches.isEmpty { resetSurface() }
             }
         case .left(let held):
             if ending.contains(where: { $0 === held }) {
                 pressGeneration += 1
-                removeActive(held)
                 if leftUsesAbsolute {
-                    let x = touchStartNormalized.x
-                    let y = touchStartNormalized.y
-                    onAbsoluteButton?(x, y, 0, false)
+                    onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
                 } else {
                     onRelativeButton?(0, false)
                 }
-                absoluteState = .idle
-                primaryTouch = nil
-            }
-        case .suppress:
-            for touch in ending { removeActive(touch) }
-            if activeTouches.isEmpty {
-                absoluteState = .idle
-                primaryTouch = nil
-            }
-        case .idle:
-            for touch in ending { removeActive(touch) }
-            if activeTouches.isEmpty { primaryTouch = nil }
-        }
-    }
-
-    private func beginPendingLeft(_ touch: UITouch) {
-        pressGeneration += 1
-        let generation = pressGeneration
-        absoluteState = .pendingLeft(touch)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.longPressDelay) { [weak self, weak touch] in
-            guard let self, let touch, generation == self.pressGeneration else { return }
-            self.beginAbsoluteHold(touch)
-        }
-    }
-
-    /// A stationary press becomes a left-button hold at the finger, so press-
-    /// and-hold works like a touchscreen. Any later movement is relative.
-    private func beginAbsoluteHold(_ touch: UITouch) {
-        guard case .pendingLeft(let pending) = absoluteState, pending === touch else { return }
-        pressGeneration += 1
-        accumX = 0
-        accumY = 0
-        absoluteState = .left(touch)
-        leftUsesAbsolute = true
-        onAbsoluteButton?(touchStartNormalized.x, touchStartNormalized.y, 0, true)
-    }
-
-    /// Moving past the threshold starts a left drag from the pointer's current
-    /// position: the PC cursor never jumps to the finger, so look/rotate
-    /// cameras do not snap on touch-down.
-    private func startRelativeDrag(_ touch: UITouch) {
-        guard case .pendingLeft(let pending) = absoluteState, pending === touch else { return }
-        pressGeneration += 1
-        absoluteState = .left(touch)
-        leftUsesAbsolute = false
-        onRelativeButton?(0, true)
-        emitAccumulatedRelative()
-    }
-
-    /// A second finger landed while one was down: release left and hold the
-    /// right button at the current pointer position until either finger lifts.
-    private func beginRightFromSecondFinger() {
-        pressGeneration += 1
-        if case .left = absoluteState {
-            if leftUsesAbsolute {
-                onAbsoluteButton?(touchStartNormalized.x, touchStartNormalized.y, 0, false)
+                removeActive(held)
+                if activeTouches.isEmpty {
+                    resetSurface()
+                } else {
+                    surfaceState = .suppress
+                }
             } else {
-                onRelativeButton?(0, false)
+                for touch in ending { removeActive(touch) }
+                if activeTouches.isEmpty { resetSurface() }
             }
+        case .direct(let held):
+            if ending.contains(where: { $0 === held }) {
+                onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
+                removeActive(held)
+                if activeTouches.isEmpty {
+                    resetSurface()
+                } else {
+                    surfaceState = .suppress
+                }
+            } else {
+                for touch in ending { removeActive(touch) }
+                if activeTouches.isEmpty { resetSurface() }
+            }
+        case .suppress, .idle:
+            for touch in ending { removeActive(touch) }
+            if activeTouches.isEmpty { resetSurface() }
+        case .trackpadSingle, .trackpadLeft, .trackpadMulti, .trackpadRight:
+            // Unreachable in touchscreen modes, but reset defensively.
+            for touch in ending { removeActive(touch) }
+            if activeTouches.isEmpty { resetSurface() }
         }
+    }
+
+    // MARK: - Trackpad mode
+
+    private func handleTrackpadBegan(_ touch: UITouch, at point: CGPoint) {
+        switch surfaceState {
+        case .idle:
+            releasePendingRelativeTap()
+            activeTouches.append(touch)
+            guard activeTouches.count == 1, let first = activeTouches.first else { return }
+            primaryTouch = first
+            lastPoint = point
+            touchStartPoint = point
+            accumX = 0
+            accumY = 0
+            trackpadMoved = false
+            let now = touch.timestamp
+            let isDoubleTap = now - lastTapTime >= 0
+                && now - lastTapTime <= Self.doubleTapInterval
+                && hypot(point.x - lastTapPoint.x, point.y - lastTapPoint.y) <= Self.doubleTapDistance
+            if isDoubleTap {
+                // Second quick tap: hold left from touch-down so dragging is a
+                // laptop-style tap-drag. A plain lift is a second click.
+                lastTapTime = 0
+                surfaceState = .trackpadLeft(first)
+                onRelativeButton?(0, true)
+            } else {
+                surfaceState = .trackpadSingle(first)
+            }
+        case .trackpadSingle, .trackpadLeft:
+            activeTouches.append(touch)
+            if activeTouches.count >= 2 {
+                if case .trackpadLeft = surfaceState {
+                    // A second finger cancels a tap-drag.
+                    releasePendingRelativeTap()
+                    onRelativeButton?(0, false)
+                }
+                beginTrackpadMulti()
+            }
+        case .trackpadMulti, .trackpadRight, .suppress:
+            activeTouches.append(touch)
+            if case .trackpadMulti = surfaceState, activeTouches.count > 2 {
+                // Three or more fingers never click or drag; wait until clear.
+                trackpadMoved = true
+            }
+        case .pendingLeft, .left, .right, .direct:
+            activeTouches.append(touch)
+        }
+    }
+
+    private func beginTrackpadMulti() {
+        pressGeneration += 1
+        let center = centroid(of: activeTouches)
+        lastPoint = center
+        touchStartPoint = center
         accumX = 0
         accumY = 0
-        absoluteState = .right
-        leftUsesAbsolute = false
-        onRelativeButton?(1, true)
+        trackpadMoved = false
+        surfaceState = .trackpadMulti
+    }
+
+    private func handleTrackpadMoved() {
+        guard let primary = primaryTouch else { return }
+        switch surfaceState {
+        case .trackpadSingle(let touch):
+            guard touch === primary else { return }
+            let point = primary.location(in: self)
+            if !trackpadMoved {
+                // Ignore pre-threshold wobble and drop the initial delta so
+                // the pointer starts moving smoothly from where it was.
+                if Self.isDrag(from: touchStartPoint, to: point, threshold: TouchStyle.dragThreshold(for: .trackpad)) {
+                    trackpadMoved = true
+                    lastPoint = point
+                }
+                return
+            }
+            let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
+            lastPoint = point
+            accumulate(delta)
+            emitRelativeMove()
+        case .trackpadLeft(let touch):
+            guard touch === primary else { return }
+            let point = primary.location(in: self)
+            let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
+            lastPoint = point
+            trackpadMoved = true
+            accumulate(delta)
+            emitRelativeMove()
+        case .trackpadMulti:
+            guard activeTouches.count == 2 else { return }
+            let center = centroid(of: activeTouches)
+            if Self.isDrag(from: touchStartPoint, to: center, threshold: TouchStyle.dragThreshold(for: .trackpad)) {
+                // Two-finger drag in a game is a right-button drag (spin the
+                // character / rotate the camera); movement before the
+                // threshold is dropped so look does not jump.
+                trackpadMoved = true
+                lastPoint = center
+                surfaceState = .trackpadRight
+                onRelativeButton?(1, true)
+            }
+        case .trackpadRight:
+            let center = centroid(of: activeTouches)
+            let delta = CGPoint(x: center.x - lastPoint.x, y: center.y - lastPoint.y)
+            lastPoint = center
+            accumulate(delta)
+            emitRelativeMove()
+        case .suppress, .idle, .pendingLeft, .left, .right, .direct:
+            break
+        }
+    }
+
+    private func handleTrackpadEnded(_ touches: Set<UITouch>, cancelled: Bool) {
+        let ending = touches.filter { hasActive($0) }
+        guard !ending.isEmpty else { return }
+        switch surfaceState {
+        case .trackpadSingle(let touch):
+            if ending.contains(where: { $0 === touch }) {
+                if !cancelled && !trackpadMoved {
+                    // Short tap without movement: left click at the pointer.
+                    sendRelativeClick(0)
+                    lastTapTime = touch.timestamp
+                    lastTapPoint = touchStartPoint
+                }
+                for item in ending { removeActive(item) }
+                if activeTouches.isEmpty {
+                    resetSurface()
+                } else {
+                    surfaceState = .suppress
+                }
+            } else {
+                for item in ending { removeActive(item) }
+                if activeTouches.isEmpty { resetSurface() }
+            }
+        case .trackpadLeft(let touch):
+            if ending.contains(where: { $0 === touch }) {
+                onRelativeButton?(0, false)
+                for item in ending { removeActive(item) }
+                if activeTouches.isEmpty {
+                    resetSurface()
+                } else {
+                    surfaceState = .suppress
+                }
+            } else {
+                for item in ending { removeActive(item) }
+                if activeTouches.isEmpty { resetSurface() }
+            }
+        case .trackpadMulti:
+            // A two-finger tap that never dragged is a right click; a
+            // cancelled gesture never clicks.
+            if !cancelled && !trackpadMoved && activeTouches.count == 2 {
+                sendRelativeClick(1)
+            }
+            for item in ending { removeActive(item) }
+            if activeTouches.isEmpty {
+                resetSurface()
+            } else {
+                surfaceState = .suppress
+            }
+        case .trackpadRight:
+            onRelativeButton?(1, false)
+            for item in ending { removeActive(item) }
+            if activeTouches.isEmpty {
+                resetSurface()
+            } else {
+                surfaceState = .suppress
+            }
+        case .suppress, .idle:
+            for item in ending { removeActive(item) }
+            if activeTouches.isEmpty { resetSurface() }
+        case .pendingLeft, .left, .right, .direct:
+            for item in ending { removeActive(item) }
+            if activeTouches.isEmpty { resetSurface() }
+        }
     }
 
     private func normalized(_ point: CGPoint) -> CGPoint? {
         VideoFit.normalized(point, in: bounds.size, aspect: videoAspect)
+    }
+
+    private func clampedNormalized(_ point: CGPoint) -> CGPoint {
+        VideoFit.clampedNormalized(point, in: bounds.size, aspect: videoAspect)
     }
 }
 

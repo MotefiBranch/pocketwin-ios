@@ -290,7 +290,49 @@ final class PocketWinNextTests: XCTestCase {
         XCTAssertEqual(decoded.widgets.count, 1)
         XCTAssertEqual(decoded.widgets[0].label, "Key")
         XCTAssertEqual(decoded.widgets[0].x, 0.4, accuracy: 0.0001)
+        XCTAssertEqual(decoded.surfaceMode, .hybrid)
         XCTAssertThrowsError(try TouchProfile.decode(Data("not json".utf8)))
+    }
+
+    func testTouchProfileSurfaceModeRoundTripAndEditor() throws {
+        XCTAssertEqual(TouchSurfaceMode.allCases.map(\.rawValue), ["hybrid", "trackpad", "direct"])
+        var profile = TouchProfile.standardPreset()
+        XCTAssertEqual(profile.surfaceMode, .hybrid)
+        profile.surfaceMode = .trackpad
+        profile.name = "Trackpad layout"
+
+        let data = try profile.exportData()
+        let decoded = try TouchProfile.decode(data)
+        XCTAssertEqual(decoded.surfaceMode, .trackpad)
+        XCTAssertEqual(decoded, profile)
+
+        // Unknown modes fall back to the default hybrid mode.
+        let exotic = Data("""
+        {"name": "Future export", "surfaceMode": "gyro-magic", "widgets": []}
+        """.utf8)
+        let fallback = try TouchProfile.decode(exotic)
+        XCTAssertEqual(fallback.surfaceMode, .hybrid)
+
+        let editor = TouchProfileEditor(profile: profile)
+        editor.setSurfaceMode(.direct)
+        XCTAssertEqual(editor.profile.surfaceMode, .direct)
+        XCTAssertTrue(editor.canUndo)
+        // Setting the same mode again is a no-op and does not grow undo.
+        let undoProfile = editor.profile
+        editor.setSurfaceMode(.direct)
+        XCTAssertEqual(editor.profile, undoProfile)
+        editor.undo()
+        XCTAssertEqual(editor.profile.surfaceMode, .trackpad)
+    }
+
+    func testTouchModeThresholdsAndSensitivity() {
+        XCTAssertEqual(TouchStyle.dragThreshold(for: .hybrid), 10)
+        XCTAssertEqual(TouchStyle.dragThreshold(for: .trackpad), 6)
+        XCTAssertEqual(TouchStyle.dragThreshold(for: .direct), 10)
+        XCTAssertLessThan(TouchStyle.dragThreshold(for: .trackpad), TouchStyle.dragThreshold(for: .hybrid))
+        XCTAssertGreaterThan(TouchStyle.dragSensitivity(for: .trackpad), TouchStyle.dragSensitivity(for: .hybrid))
+        XCTAssertGreaterThan(TouchStyle.dragSensitivity(for: .hybrid), TouchStyle.dragSensitivity(for: .direct))
+        XCTAssertEqual(TouchStyle.dragSensitivity(for: .direct), 1.0)
     }
 
     func testCustomPresetStoreSavesLoadsUpdatesAndDeletes() throws {
@@ -532,7 +574,7 @@ final class PocketWinNextTests: XCTestCase {
         let start = CGPoint(x: 200, y: 200)
         // Small finger wobble during a tap stays a click.
         XCTAssertFalse(TouchSurfaceUIView.isDrag(from: start, to: CGPoint(x: 205, y: 204)))
-        // Moving past the threshold turns the same touch into a right-drag.
+        // Moving past the threshold turns the same touch into a drag.
         XCTAssertTrue(TouchSurfaceUIView.isDrag(from: start, to: CGPoint(x: 210, y: 200)))
         XCTAssertTrue(TouchSurfaceUIView.isDrag(from: start, to: CGPoint(x: 200, y: 215)))
         // Diagonal movement uses Euclidean distance, not per-axis.
