@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -21,6 +22,8 @@ from typing import Any, Callable, Optional
 
 from .config import BridgeConfig
 from .processes import find_running_process
+
+log = logging.getLogger("pocketwin.catalog")
 
 _IGNORED_DIRS = {
     "_commonredist",
@@ -192,10 +195,13 @@ class GameCatalog:
         self._clock = clock or time.time
         self._process_probe = process_probe or find_running_process
         self._lock = threading.RLock()
+        self._scan_lock = threading.Lock()
         self._games: dict[str, CatalogGame] = {}
         self._running: dict[str, Any] = {}
         self._state: dict[str, dict] = {}
         self._loaded = False
+        self._watch_stop = threading.Event()
+        self._watch_thread: Optional[threading.Thread] = None
 
     # ------------------------------------------------------------------- state
     def _load_state(self) -> None:
@@ -221,53 +227,100 @@ class GameCatalog:
     # ---------------------------------------------------------------- scanning
     def refresh(self) -> list[CatalogGame]:
         """Rescan configured library roots. Existing games keep their IDs."""
-        discovered: dict[str, CatalogGame] = {}
-        for root in self.config.library_roots:
-            for folder, forced_exe in self._iter_game_folders(root):
-                binary: Optional[DiscoveredBinary] = None
-                if forced_exe is not None and forced_exe.is_file():
-                    binary = self._describe_forced_exe(forced_exe)
-                else:
-                    binary = detect_primary_executable(folder)
-                if binary is None:
+        with self._scan_lock:
+            discovered: dict[str, CatalogGame] = {}
+            for root in self.config.library_roots:
+                for folder, forced_exe in self._iter_game_folders(root):
+                    binary: Optional[DiscoveredBinary] = None
+                    if forced_exe is not None and forced_exe.is_file():
+                        binary = self._describe_forced_exe(forced_exe)
+                    else:
+                        binary = detect_primary_executable(folder)
+                    if binary is None:
+                        continue
+                    game_id = _game_id(binary.exe)
+                    if game_id in discovered:
+                        continue
+                    discovered[game_id] = CatalogGame(
+                        id=game_id,
+                        title=clean_game_title(folder.name),
+                        folder_name=folder.name,
+                        executable=binary.exe,
+                        engine=binary.engine,
+                    )
+            for exe in self.config.extra_games:
+                if not exe.is_file() or exe.suffix.casefold() != ".exe":
                     continue
+                binary = self._describe_forced_exe(exe)
                 game_id = _game_id(binary.exe)
-                if game_id in discovered:
-                    continue
-                discovered[game_id] = CatalogGame(
-                    id=game_id,
-                    title=clean_game_title(folder.name),
-                    folder_name=folder.name,
-                    executable=binary.exe,
-                    engine=binary.engine,
+                discovered.setdefault(
+                    game_id,
+                    CatalogGame(
+                        id=game_id,
+                        title=clean_game_title(exe.parent.name),
+                        folder_name=exe.parent.name,
+                        executable=binary.exe,
+                        engine=binary.engine,
+                    ),
                 )
-        for exe in self.config.extra_games:
-            if not exe.is_file() or exe.suffix.casefold() != ".exe":
-                continue
-            binary = self._describe_forced_exe(exe)
-            game_id = _game_id(binary.exe)
-            discovered.setdefault(
-                game_id,
-                CatalogGame(
-                    id=game_id,
-                    title=clean_game_title(exe.parent.name),
-                    folder_name=exe.parent.name,
-                    executable=binary.exe,
-                    engine=binary.engine,
-                ),
-            )
 
-        with self._lock:
-            self._load_state()
-            for game_id, game in discovered.items():
-                saved = self._state.get(game_id) or {}
-                game.last_played = saved.get("lastPlayedAt") or None
-                # Preserve a user-stored title override without mutating the
-                # folder scan if the folder is renamed later.
-                if saved.get("title"):
-                    game.title = str(saved["title"])
-            self._games = discovered
+            with self._lock:
+                self._load_state()
+                for game_id, game in discovered.items():
+                    saved = self._state.get(game_id) or {}
+                    game.last_played = saved.get("lastPlayedAt") or None
+                    # Preserve a user-stored title override without mutating the
+                    # folder scan if the folder is renamed later.
+                    if saved.get("title"):
+                        game.title = str(saved["title"])
+                self._games = discovered
         return self.list_games()
+
+    def start_auto_refresh(self, interval_seconds: float = 15.0) -> None:
+        """Rescan library roots in the background so new downloads appear.
+
+        A zero or negative interval disables automatic scanning.
+        """
+        interval = float(interval_seconds)
+        if interval <= 0:
+            return
+        with self._lock:
+            if self._watch_thread is not None and self._watch_thread.is_alive():
+                return
+            self._watch_stop.clear()
+            self._watch_thread = threading.Thread(
+                target=self._auto_refresh_loop,
+                args=(interval,),
+                name="pw-catalog-watch",
+                daemon=True,
+            )
+            self._watch_thread.start()
+
+    def stop_auto_refresh(self) -> None:
+        self._watch_stop.set()
+        with self._lock:
+            thread = self._watch_thread
+            self._watch_thread = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+
+    def _auto_refresh_loop(self, interval: float) -> None:
+        known = {game.id for game in self.list_games()}
+        while not self._watch_stop.wait(interval):
+            try:
+                games = self.refresh()
+            except Exception:
+                log.exception("Automatic catalog scan failed")
+                continue
+            current = {game.id for game in games}
+            added = current - known
+            removed = known - current
+            if added:
+                titles = ", ".join(sorted(game.title for game in games if game.id in added))
+                log.info("Library scan found new game(s): %s", titles)
+            if removed:
+                log.info("Library scan removed %d game(s).", len(removed))
+            known = current
 
     def _iter_game_folders(self, root: Path):
         """Yield (game folder, forced executable) for one configured root.

@@ -117,6 +117,25 @@ def test_health_is_public_but_everything_else_requires_token(api_env):
     assert wrong.json()["error"]["code"] == "unauthorised"
 
 
+def test_catalog_refresh_endpoint_rescans_disk(api_env, tmp_path):
+    env = api_env
+    library = env.app.config.library_roots[0]
+    assert {g["title"] for g in requests.get(
+        f"{env.base}/catalog", headers=headers(env), timeout=5
+    ).json()["games"]} == {"Post Nut Calamity", "Other Game"}
+
+    make_game(library / "Just Downloaded", "JustDownloaded.exe")
+    refreshed = requests.post(
+        f"{env.base}/catalog/refresh", headers=headers(env), timeout=5
+    )
+    assert refreshed.status_code == 200
+    titles = {g["title"] for g in refreshed.json()["games"]}
+    assert "Just Downloaded" in titles
+    # The cached catalog GET reflects the rescan immediately.
+    cached = requests.get(f"{env.base}/catalog", headers=headers(env), timeout=5)
+    assert "Just Downloaded" in {g["title"] for g in cached.json()["games"]}
+
+
 def test_catalog_detail_gallery_and_image_delivery(api_env):
     env = api_env
     catalog = requests.get(f"{env.base}/catalog", headers=headers(env), timeout=5)

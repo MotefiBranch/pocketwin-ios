@@ -54,6 +54,12 @@ final class BridgeAPI: @unchecked Sendable {
         return response.games
     }
 
+    /// Ask the bridge to rescan its library roots and return the fresh list.
+    func refreshCatalog() async throws -> [CatalogGame] {
+        let response: CatalogResponse = try await send("POST", "/catalog/refresh")
+        return response.games
+    }
+
     func metadata(for gameID: String) async throws -> GameMetadata {
         try await send("GET", "/games/\(escape(gameID))/metadata")
     }

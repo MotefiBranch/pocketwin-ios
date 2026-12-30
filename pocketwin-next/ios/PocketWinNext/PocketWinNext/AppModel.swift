@@ -152,6 +152,8 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// User- or launch-triggered refresh: forces the bridge to rescan its
+    /// library roots so freshly downloaded games show up immediately.
     func refreshCatalog() async {
         if let api {
             await refreshCatalog(using: api)
@@ -161,7 +163,7 @@ final class AppModel: ObservableObject {
     private func refreshCatalog(using api: BridgeAPI) async {
         connection = .connecting
         do {
-            let remote = try await api.catalog()
+            let remote = try await api.refreshCatalog()
             games = remote
             connection = .online
             if let health = try? await api.health() {
@@ -172,6 +174,18 @@ final class AppModel: ObservableObject {
         } catch {
             connection = .offline(Self.describe(error))
         }
+    }
+
+    /// Quietly pull the bridge's latest catalog while the library stays open.
+    /// The bridge rescans in the background, so this surfaces new downloads
+    /// without a manual refresh or disturbing the connection indicator.
+    func syncCatalog() async {
+        guard let api, connection.isOnline else { return }
+        guard let remote = try? await api.catalog() else { return }
+        guard remote != games else { return }
+        games = remote
+        saveCaches()
+        scheduleCoverPrefetch()
     }
 
     func disconnect() {

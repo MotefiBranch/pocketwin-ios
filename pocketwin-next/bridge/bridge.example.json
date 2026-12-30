@@ -17,5 +17,6 @@
   "audioPlaybackDevice": "CABLE-B Input",
   "audioAllowDefaultSwap": false,
   "audioJitterChunks": 8,
-  "audioFallbackGraceSeconds": 2.0
+  "audioFallbackGraceSeconds": 2.0,
+  "catalogScanSeconds": 15.0
 }
