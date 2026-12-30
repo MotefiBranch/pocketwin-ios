@@ -629,8 +629,14 @@ def test_host_isolation_moves_other_apps_to_physical_output_and_restores():
     isolator.start()
     assert wait_until(lambda: {2001, 2002} <= isolator._routed)
 
-    # Game PIDs (tree or same executable) are never rerouted.
-    assert not any(pid in (1001, 1002) for pid, _role, _packed in policy.calls)
+    # Game PIDs (tree or same executable) are pinned to the cable; every
+    # other audio session goes to the physical output.
+    cable = packed_device_id("CABLE-ID")
+    assert isolator._game_routed == {1001, 1002}
+    for pid in (1001, 1002):
+        routed = [(role, packed) for p, role, packed in policy.calls if p == pid]
+        assert [role for role, _ in routed] == list(ALL_ROLES)
+        assert all(packed == cable for _, packed in routed)
     target = packed_device_id("PHYS-ID")
     for pid in (2001, 2002):
         routed = [(role, packed) for p, role, packed in policy.calls if p == pid]
@@ -639,9 +645,10 @@ def test_host_isolation_moves_other_apps_to_physical_output_and_restores():
     assert sorted(registry.snapshot_calls) == [r"C:\Apps\discord.exe", r"C:\Apps\zen.exe"]
 
     isolator.stop()
-    for pid in (2001, 2002):
+    for pid in (1001, 1002, 2001, 2002):
         cleared = [(role, packed) for p, role, packed in policy.calls if p == pid and packed is None]
         assert [role for role, _ in cleared] == list(ALL_ROLES)
+    assert isolator._game_routed == set()
     assert registry.restore_calls
     assert isolator._routed == set()
 

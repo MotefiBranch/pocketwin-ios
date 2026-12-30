@@ -1023,9 +1023,13 @@ class HostAudioIsolator:
         self._target_packed: Optional[str] = None
         self._target_missing = False
         self._target_label = "physical playback device"
+        self._game_target_packed: Optional[str] = None
         self._routed: set[int] = set()
         self._touched: set[int] = set()
         self._last_asserted: dict[int, float] = {}
+        self._game_routed: set[int] = set()
+        self._game_touched: set[int] = set()
+        self._game_last_asserted: dict[int, float] = {}
         self._backups: dict[str, Optional[dict[str, Any]]] = {}
         self._seen_game = False
         self._game_missing_since: Optional[float] = None
@@ -1038,6 +1042,7 @@ class HostAudioIsolator:
             self._stop.clear()
             self._cleaned = False
             self._last_asserted.clear()
+            self._game_last_asserted.clear()
             self._started_at = self._clock()
             self._thread = threading.Thread(target=self._run, name="pw-host-audio-isolator", daemon=True)
             self._thread.start()
@@ -1086,15 +1091,21 @@ class HostAudioIsolator:
 
     # ---------------------------------------------------------------- helpers
     def _resolve_target(self) -> None:
+        cable_id: Optional[str] = None
+        try:
+            cable_id = self._render_lookup(self.route_device_name)
+        except Exception:
+            log.warning("Could not resolve the game audio cable %r", self.route_device_name, exc_info=True)
+        if cable_id:
+            self._game_target_packed = packed_device_id(str(cable_id))
+            # The game's persisted policy route is keyed to the cable, so its
+            # audio moves to the cable even if it opened a stream before Apollo
+            # switched the system default.
+        device_id: Optional[str] = None
         try:
             if self.target_device_name:
                 device_id = self._render_lookup(self.target_device_name)
             else:
-                cable_id = None
-                try:
-                    cable_id = self._render_lookup(self.route_device_name)
-                except Exception:
-                    cable_id = None
                 ids = self._default_ids() or {}
                 candidates = [str(dev) for dev in ids.values() if dev and dev != cable_id]
                 device_id = candidates[0] if candidates else None
@@ -1163,6 +1174,27 @@ class HostAudioIsolator:
             self._touched.add(pid)
         return bool(results) and all(result == S_OK for result in results)
 
+    def _route_game_pid(self, pid: int, packed: str) -> bool:
+        results: list[int] = []
+        try:
+            results = [self.policy.set_route(pid, role, packed) for role in ALL_ROLES]
+        except Exception:
+            log.exception("Game set_route failed for pid %s", pid)
+            self._game_touched.add(pid)
+            return False
+        if any(result == S_OK for result in results):
+            self._game_touched.add(pid)
+        return bool(results) and all(result == S_OK for result in results)
+
+    def _clear_game_pid(self, pid: int) -> None:
+        if self.policy is None:
+            return
+        for role in ALL_ROLES:
+            try:
+                self.policy.set_route(pid, role, None)
+            except Exception:
+                log.debug("Could not clear game audio route for pid %s role %s", pid, role, exc_info=True)
+
     def _tick(self) -> None:
         now = self._clock()
         if self._target_packed is None and not self._target_missing:
@@ -1185,46 +1217,73 @@ class HostAudioIsolator:
 
         game_exe = _normalized_exe(self.game_executable)
         session_pids = self._session_pid_set()
-        if self.policy is not None and self._target_packed:
-            for pid in sorted(session_pids):
-                if pid in game_tree:
-                    if pid in self._routed or pid in self._touched:
-                        self._clear_pid(pid)
-                        self._routed.discard(pid)
-                        self._touched.discard(pid)
-                        self._last_asserted.pop(pid, None)
-                    continue
-                exe = self._exe_lookup(pid)
-                if exe and _normalized_exe(exe) == game_exe:
-                    if pid in self._routed or pid in self._touched:
-                        self._clear_pid(pid)
-                        self._routed.discard(pid)
-                        self._touched.discard(pid)
-                        self._last_asserted.pop(pid, None)
-                    continue
-                if pid in self._routed:
-                    last = self._last_asserted.get(pid, float("-inf"))
-                    if now - last >= self.reassert_interval:
-                        self._route_pid(pid, self._target_packed)
-                        self._last_asserted[pid] = now
-                    continue
-                if exe:
-                    self._snapshot_exe(exe)
-                if self._route_pid(pid, self._target_packed):
-                    self._routed.add(pid)
-                    self._last_asserted[pid] = now
-                    log.info("Isolated non-game audio for pid %s (%s) -> %s", pid, exe or "unknown", self._target_label)
+        if self.policy is not None:
+            # 1. Pin the game (and any launcher/child that plays its audio) to
+            #    the cable explicitly; this also rescues streams opened before
+            #    Apollo switched the default device.
+            if self._game_target_packed:
+                candidates = set(game_tree)
+                for pid in session_pids:
+                    if pid in candidates:
+                        continue
+                    exe = self._exe_lookup(pid)
+                    if exe and _normalized_exe(exe) == game_exe:
+                        candidates.add(pid)
+                for pid in sorted(candidates):
+                    if pid in self._game_routed:
+                        last = self._game_last_asserted.get(pid, float("-inf"))
+                        if now - last >= self.reassert_interval:
+                            self._route_game_pid(pid, self._game_target_packed)
+                            self._game_last_asserted[pid] = now
+                        continue
+                    if self._route_game_pid(pid, self._game_target_packed):
+                        self._game_routed.add(pid)
+                        self._game_last_asserted[pid] = now
+                for pid in list(self._game_routed | self._game_touched):
+                    if pid in candidates:
+                        continue
+                    if not self._pid_alive(pid):
+                        self._clear_game_pid(pid)
+                        self._game_routed.discard(pid)
+                        self._game_touched.discard(pid)
+                        self._game_last_asserted.pop(pid, None)
 
-            for pid in list(self._routed | self._touched):
-                if pid in game_tree or pid in session_pids:
-                    continue
-                if not self._pid_alive(pid):
-                    self._clear_pid(pid)
-                    self._routed.discard(pid)
-                    self._touched.discard(pid)
-                    self._last_asserted.pop(pid, None)
-                    # _clear_pid may have re-added the PID to _touched; forget it.
-                    self._touched.discard(pid)
+            # 2. Pin every other audio-owning process to the physical output.
+            if self._target_packed:
+                for pid in sorted(session_pids):
+                    if pid in game_tree or pid in self._game_routed:
+                        continue
+                    exe = self._exe_lookup(pid)
+                    if exe and _normalized_exe(exe) == game_exe:
+                        continue
+                    if pid in self._routed:
+                        last = self._last_asserted.get(pid, float("-inf"))
+                        if now - last >= self.reassert_interval:
+                            self._route_pid(pid, self._target_packed)
+                            self._last_asserted[pid] = now
+                        continue
+                    if exe:
+                        self._snapshot_exe(exe)
+                    if self._route_pid(pid, self._target_packed):
+                        self._routed.add(pid)
+                        self._last_asserted[pid] = now
+                        log.info(
+                            "Isolated non-game audio for pid %s (%s) -> %s",
+                            pid,
+                            exe or "unknown",
+                            self._target_label,
+                        )
+
+                for pid in list(self._routed | self._touched):
+                    if pid in session_pids:
+                        continue
+                    if not self._pid_alive(pid):
+                        self._clear_pid(pid)
+                        self._routed.discard(pid)
+                        self._touched.discard(pid)
+                        self._last_asserted.pop(pid, None)
+                        # _clear_pid may have re-added the PID to _touched; forget it.
+                        self._touched.discard(pid)
 
     def _cleanup(self) -> None:
         with self._state_lock:
@@ -1234,9 +1293,14 @@ class HostAudioIsolator:
             if self.policy is not None:
                 for pid in list(self._routed | self._touched):
                     self._clear_pid(pid)
+                for pid in list(self._game_routed | self._game_touched):
+                    self._clear_game_pid(pid)
             self._routed.clear()
             self._touched.clear()
             self._last_asserted.clear()
+            self._game_routed.clear()
+            self._game_touched.clear()
+            self._game_last_asserted.clear()
             if self.registry is not None:
                 for exe, snapshot in list(self._backups.items()):
                     try:
@@ -1265,7 +1329,10 @@ class HostAudioIsolator:
                 "seenGame": self._seen_game,
                 "routed": sorted(self._routed),
                 "touched": sorted(self._touched),
+                "gameRouted": sorted(self._game_routed),
+                "gameTouched": sorted(self._game_touched),
                 "targetPacked": self._target_packed,
+                "gameTargetPacked": self._game_target_packed,
                 "targetMissing": self._target_missing,
                 "cleaned": self._cleaned,
             }
