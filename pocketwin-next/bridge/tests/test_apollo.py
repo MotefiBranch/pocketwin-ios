@@ -323,10 +323,11 @@ def test_approve_pairing_falls_back_to_named_client_when_uuid_was_known(tmp_path
 
 
 class _FakeResponse:
-    def __init__(self, status_code=200, payload=None, text=""):
+    def __init__(self, status_code=200, payload=None, text="", cookies=None):
         self.status_code = status_code
         self._payload = payload
-        self.text = text
+        self.text = text or (json.dumps(payload) if payload is not None else "")
+        self.cookies = cookies or {}
 
     def json(self):
         if self._payload is None:
@@ -418,6 +419,31 @@ def test_apollo_client_rejects_bad_login():
     with pytest.raises(ApolloError) as exc:
         client.get_apps()
     assert "rejected" in str(exc.value).lower()
+
+
+def test_apollo_client_accepts_empty_login_body_with_session_cookie():
+    session = _FakeSession(
+        [
+            _FakeResponse(200, None, "", cookies={"auth": "cookie"}),
+            _FakeResponse(200, {"apps": []}),
+        ]
+    )
+    client = ApolloClient(
+        "https://127.0.0.1:47990", "apollo", "apollo", session_factory=lambda: session
+    )
+    assert client.get_apps() == {"apps": []}
+    assert session.calls[0][1].endswith("/api/login")
+    assert session.calls[1][1].endswith("/api/apps")
+
+
+def test_apollo_client_rejects_empty_login_body_without_cookie():
+    session = _FakeSession([_FakeResponse(200, None, "")])
+    client = ApolloClient(
+        "https://127.0.0.1:47990", "apollo", "apollo", session_factory=lambda: session
+    )
+    with pytest.raises(ApolloError) as exc:
+        client.get_apps()
+    assert "invalid login response" in str(exc.value).lower()
 
 
 def test_credentials_vault_round_trip(tmp_path, monkeypatch):

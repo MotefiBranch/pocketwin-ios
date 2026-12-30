@@ -147,18 +147,24 @@ class ApolloClient:
                 verify=False,
             )
         except requests.RequestException as exc:
-            raise ApolloError(f"Apollo web API is unreachable at {self.base_url}") from exc
+            raise ApolloError(f"Apollo web API is unreachable at {self.base_url}: {exc}") from exc
         if resp.status_code != 200:
             raise ApolloError(
                 "Apollo rejected the saved admin credentials. "
                 "Run `python -m pocketwin_bridge configure-apollo` to update them."
             )
-        try:
-            body = resp.json()
-        except ValueError as exc:
-            raise ApolloError("Apollo returned an invalid login response.") from exc
-        if isinstance(body, dict) and body.get("status") is False:
-            raise ApolloError("Apollo rejected the saved admin credentials.")
+        # Apollo/Sunshine answer a successful login with HTTP 200, an empty
+        # body and an `auth` session cookie. Older builds may return JSON.
+        raw = (resp.text or "").strip()
+        if raw:
+            try:
+                body = resp.json()
+            except ValueError as exc:
+                raise ApolloError("Apollo returned an invalid login response.") from exc
+            if isinstance(body, dict) and body.get("status") is False:
+                raise ApolloError("Apollo rejected the saved admin credentials.")
+        elif not getattr(resp, "cookies", None):
+            raise ApolloError("Apollo returned an invalid login response.")
         self._session = session
         return session
 
@@ -181,7 +187,7 @@ class ApolloClient:
                 )
             except requests.RequestException as exc:
                 self._session = None
-                raise ApolloError(f"Apollo request failed: {path}") from exc
+                raise ApolloError(f"Apollo request failed: {path}: {exc}") from exc
             if resp.status_code == 401:
                 # Session cookies can expire; retry once with a fresh login.
                 self._session = None
@@ -196,7 +202,7 @@ class ApolloClient:
                     )
                 except requests.RequestException as exc:
                     self._session = None
-                    raise ApolloError(f"Apollo request failed: {path}") from exc
+                    raise ApolloError(f"Apollo request failed: {path}: {exc}") from exc
             if resp.status_code >= 400:
                 raise ApolloError(f"Apollo returned HTTP {resp.status_code} for {path}.")
             try:
