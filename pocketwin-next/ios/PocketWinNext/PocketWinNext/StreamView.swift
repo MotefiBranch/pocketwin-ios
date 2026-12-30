@@ -814,53 +814,86 @@ final class TouchSurfaceUIView: UIView {
     var onRelativeMove: ((Int, Int) -> Void)?
     var onRelativeButton: ((Int, Bool) -> Void)?
 
+    /// One-finger movement beyond this turns a press into a left-button drag.
+    static let dragThreshold: CGFloat = 10
+    /// Chord window so two fingers landing together become a right-button
+    /// hold without first sending a stray left click.
+    static let leftPressDelay: TimeInterval = 0.05
+
+    private enum AbsoluteState {
+        case idle
+        case pendingLeft(UITouch)
+        case left(UITouch)
+        case right
+        case suppress
+    }
+
     private weak var primaryTouch: UITouch?
+    private var activeTouches: [UITouch] = []
+    private var absoluteState: AbsoluteState = .idle
+    private var leftPressGeneration = 0
     private var lastPoint = CGPoint.zero
     private var accumX: CGFloat = 0
     private var accumY: CGFloat = 0
     private var totalMove: CGFloat = 0
-    private var primaryDown = false
-    private var dragButtonDown = false
     private var touchStartPoint = CGPoint.zero
     private var touchStartNormalized = CGPoint(x: 0.5, y: 0.5)
     private var lastNormalized = CGPoint(x: 0.5, y: 0.5)
-
-    /// A short press is a left click; moving past this many points turns the
-    /// same touch into a right-button drag (spin/look/aim) without lifting.
-    static let dragThreshold: CGFloat = 10
 
     /// Whether movement from a touch-down point has become a drag.
     static func isDrag(from start: CGPoint, to point: CGPoint, threshold: CGFloat = dragThreshold) -> Bool {
         hypot(point.x - start.x, point.y - start.y) >= threshold
     }
 
+    private func hasActive(_ touch: UITouch) -> Bool {
+        activeTouches.contains { $0 === touch }
+    }
+
+    private func removeActive(_ touch: UITouch) {
+        activeTouches.removeAll { $0 === touch }
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard primaryTouch == nil, let touch = touches.first else { return }
-        let point = touch.location(in: self)
-        if relative {
-            primaryTouch = touch
-            lastPoint = point
-            accumX = 0
-            accumY = 0
-            totalMove = 0
-            primaryDown = false
-        } else {
-            // The game frame is aspect-fit; touches in the black letterbox
-            // bars have no game pixel underneath, so they are not clicks.
-            guard let normalizedPoint = normalized(point) else { return }
-            primaryTouch = touch
-            lastPoint = point
-            touchStartPoint = point
-            accumX = 0
-            accumY = 0
-            totalMove = 0
-            lastNormalized = normalizedPoint
-            touchStartNormalized = normalizedPoint
-            primaryDown = false
-            dragButtonDown = false
-            // Hover to the touch point only. A tap clicks on lift; moving
-            // past the threshold starts a right-button drag (look/spin).
-            onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
+        let newTouches = touches.filter { !hasActive($0) }
+        for touch in newTouches {
+            let point = touch.location(in: self)
+            if relative {
+                guard primaryTouch == nil else { continue }
+                primaryTouch = touch
+                lastPoint = point
+                accumX = 0
+                accumY = 0
+                totalMove = 0
+                continue
+            }
+
+            // Touches in the letterbox bars have no game pixel underneath.
+            guard let normalizedPoint = normalized(point) else { continue }
+
+            switch absoluteState {
+            case .suppress, .right:
+                // Extra fingers during/after a right-drag gesture stay inert
+                // until every finger has lifted.
+                activeTouches.append(touch)
+            case .idle:
+                activeTouches.append(touch)
+                guard activeTouches.count == 1, let first = activeTouches.first else { continue }
+                primaryTouch = first
+                lastPoint = point
+                touchStartPoint = point
+                accumX = 0
+                accumY = 0
+                totalMove = 0
+                lastNormalized = normalizedPoint
+                touchStartNormalized = normalizedPoint
+                onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
+                beginPendingLeft(first)
+            case .pendingLeft, .left:
+                activeTouches.append(touch)
+                if activeTouches.count >= 2 {
+                    beginRightFromSecondFinger()
+                }
+            }
         }
     }
 
@@ -880,59 +913,121 @@ final class TouchSurfaceUIView: UIView {
                 accumY -= CGFloat(dy)
                 onRelativeMove?(dx, dy)
             }
-        } else {
-            let normalizedPoint = clampedNormalized(point)
-            lastNormalized = normalizedPoint
-            lastPoint = point
-            if !dragButtonDown && !primaryDown {
-                if Self.isDrag(from: touchStartPoint, to: point) {
-                    // Physical PC behaviour in most Unity/3D games: hold the
-                    // right button while dragging to rotate the character or
-                    // camera. The same touch can keep dragging without lifting.
-                    dragButtonDown = true
-                    onAbsoluteButton?(normalizedPoint.x, normalizedPoint.y, 1, true)
-                }
-            }
+            return
+        }
+
+        let normalizedPoint = clampedNormalized(point)
+        lastNormalized = normalizedPoint
+        lastPoint = point
+        switch absoluteState {
+        case .pendingLeft(let pending) where pending === touch:
             onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
+            if Self.isDrag(from: touchStartPoint, to: point) {
+                pressLeft(pending)
+            }
+        case .left(let held) where held === touch:
+            onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
+        case .right:
+            onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
+        case .pendingLeft, .left, .suppress, .idle:
+            break
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = primaryTouch, touches.contains(touch) else { return }
-        finish(touch, cancelled: false)
+        handleTouchesEnded(touches, cancelled: false)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = primaryTouch, touches.contains(touch) else { return }
-        finish(touch, cancelled: true)
+        handleTouchesEnded(touches, cancelled: true)
     }
 
-    private func finish(_ touch: UITouch, cancelled: Bool) {
+    private func handleTouchesEnded(_ touches: Set<UITouch>, cancelled: Bool) {
         if relative {
-            // A short tap without movement is a left click at the current
-            // pointer position; dragging rotates the game camera.
+            guard let touch = primaryTouch, touches.contains(touch) else { return }
             if !cancelled && totalMove < 12 {
                 onRelativeButton?(0, true)
                 onRelativeButton?(0, false)
             }
-        } else if dragButtonDown {
-            // End the right-button drag; a cancelled touch never clicks.
-            onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 1, false)
-        } else if primaryDown {
-            onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
-        } else if !cancelled {
-            // Touchscreen tap: a left click at the original touch-down point.
-            // Hold the button briefly so a game frame never misses the pair.
-            let x = touchStartNormalized.x
-            let y = touchStartNormalized.y
-            onAbsoluteButton?(x, y, 0, true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
-                self?.onAbsoluteButton?(x, y, 0, false)
-            }
+            primaryTouch = nil
+            return
         }
-        primaryDown = false
-        dragButtonDown = false
-        primaryTouch = nil
+
+        let ending = touches.filter { hasActive($0) }
+        guard !ending.isEmpty else { return }
+        switch absoluteState {
+        case .right:
+            // Either finger lifting ends the right-button hold.
+            for touch in ending { removeActive(touch) }
+            leftPressGeneration += 1
+            onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 1, false)
+            absoluteState = activeTouches.isEmpty ? .idle : .suppress
+            if activeTouches.isEmpty { primaryTouch = nil }
+        case .pendingLeft(let pending):
+            if ending.contains(where: { $0 === pending }) {
+                leftPressGeneration += 1
+                removeActive(pending)
+                absoluteState = .idle
+                primaryTouch = nil
+                if !cancelled {
+                    // Quick tap: click at the original touch-down point. Hold
+                    // the button briefly so a game frame never misses the pair.
+                    let x = touchStartNormalized.x
+                    let y = touchStartNormalized.y
+                    onAbsoluteButton?(x, y, 0, true)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
+                        self?.onAbsoluteButton?(x, y, 0, false)
+                    }
+                }
+            }
+        case .left(let held):
+            if ending.contains(where: { $0 === held }) {
+                leftPressGeneration += 1
+                removeActive(held)
+                onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
+                absoluteState = .idle
+                primaryTouch = nil
+            }
+        case .suppress:
+            for touch in ending { removeActive(touch) }
+            if activeTouches.isEmpty {
+                absoluteState = .idle
+                primaryTouch = nil
+            }
+        case .idle:
+            for touch in ending { removeActive(touch) }
+            if activeTouches.isEmpty { primaryTouch = nil }
+        }
+    }
+
+    private func beginPendingLeft(_ touch: UITouch) {
+        leftPressGeneration += 1
+        let generation = leftPressGeneration
+        absoluteState = .pendingLeft(touch)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.leftPressDelay) { [weak self, weak touch] in
+            guard let self, let touch, generation == self.leftPressGeneration else { return }
+            guard case .pendingLeft(let pending) = self.absoluteState, pending === touch else { return }
+            self.pressLeft(touch)
+        }
+    }
+
+    /// Turn a single-finger press into a held left button (drag or long press).
+    private func pressLeft(_ touch: UITouch) {
+        guard case .pendingLeft(let pending) = absoluteState, pending === touch else { return }
+        leftPressGeneration += 1
+        absoluteState = .left(touch)
+        onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, true)
+    }
+
+    /// A second finger landed while one was down: cancel/release left and hold
+    /// the right button for camera/character spin until either finger lifts.
+    private func beginRightFromSecondFinger() {
+        leftPressGeneration += 1
+        if case .left = absoluteState {
+            onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
+        }
+        absoluteState = .right
+        onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 1, true)
     }
 
     private func normalized(_ point: CGPoint) -> CGPoint? {
