@@ -857,7 +857,12 @@ struct TouchSurfaceView: UIViewRepresentable {
 final class TouchSurfaceUIView: UIView {
     var relative = false
     var videoAspect: CGFloat = 16.0 / 9.0
-    var surfaceMode: TouchSurfaceMode = .hybrid
+    var surfaceMode: TouchSurfaceMode = .hybrid {
+        didSet {
+            guard oldValue != surfaceMode else { return }
+            cancelActiveGesture()
+        }
+    }
     var onAbsoluteMove: ((CGFloat, CGFloat) -> Void)?
     var onAbsoluteButton: ((CGFloat, CGFloat, Int, Bool) -> Void)?
     var onRelativeMove: ((Int, Int) -> Void)?
@@ -866,7 +871,10 @@ final class TouchSurfaceUIView: UIView {
     /// One-finger movement beyond this turns a press into a drag / look gesture.
     static let dragThreshold: CGFloat = 10
     /// Stationary press duration before holding the left button at the finger.
-    static let longPressDelay: TimeInterval = 0.05
+    /// Long enough that a normal tap or the start of a drag (which often
+    /// begins 50-150 ms after touch-down) never warps the pointer to the
+    /// finger first; only an intentional press-and-hold does.
+    static let longPressDelay: TimeInterval = 0.35
     /// Taps closer together than this (and near each other) start a tap-drag
     /// in trackpad mode, like a laptop trackpad.
     static let doubleTapInterval: TimeInterval = 0.35
@@ -977,6 +985,31 @@ final class TouchSurfaceUIView: UIView {
         totalMove = 0
         trackpadMoved = false
         leftUsesAbsolute = false
+    }
+
+    /// Switching touch mode releases whatever the previous mode was holding
+    /// and forgets its in-flight gesture so modes cannot mix.
+    private func cancelActiveGesture() {
+        switch surfaceState {
+        case .left:
+            if leftUsesAbsolute {
+                onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
+            } else {
+                onRelativeButton?(0, false)
+            }
+        case .right:
+            onRelativeButton?(1, false)
+        case .direct:
+            onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
+        case .trackpadLeft:
+            onRelativeButton?(0, false)
+        case .trackpadRight:
+            onRelativeButton?(1, false)
+        case .idle, .pendingLeft, .suppress, .trackpadSingle, .trackpadMulti:
+            break
+        }
+        releasePendingRelativeTap()
+        resetSurface()
     }
 
     // MARK: - Touch entry points

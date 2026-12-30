@@ -305,7 +305,7 @@ enum TouchSurfaceMode: String, Codable, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .hybrid:
-            return "Tap clicks at the finger; a stationary press holds left there; drags move from the previous pointer position; two-finger drag holds right-click (spin/look)."
+            return "Tap clicks at the finger; drags move from the previous pointer position without jumping; a long press (0.35 s) holds left at the finger; two-finger drag holds right-click (spin/look)."
         case .trackpad:
             return "Pointer always moves relatively from where it was: tap = left click, double-tap-drag = left hold, two-finger tap = right click, two-finger drag = right-button look. Nothing jumps to the finger."
         case .direct:

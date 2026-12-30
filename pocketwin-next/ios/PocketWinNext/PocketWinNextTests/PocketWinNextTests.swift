@@ -333,6 +333,10 @@ final class PocketWinNextTests: XCTestCase {
         XCTAssertGreaterThan(TouchStyle.dragSensitivity(for: .trackpad), TouchStyle.dragSensitivity(for: .hybrid))
         XCTAssertGreaterThan(TouchStyle.dragSensitivity(for: .hybrid), TouchStyle.dragSensitivity(for: .direct))
         XCTAssertEqual(TouchStyle.dragSensitivity(for: .direct), 1.0)
+        // A normal tap or the start of a drag must finish/leave pending state
+        // before the stationary long-press warps the pointer to the finger.
+        XCTAssertGreaterThanOrEqual(TouchSurfaceUIView.longPressDelay, 0.3)
+        XCTAssertGreaterThanOrEqual(TouchSurfaceUIView.doubleTapInterval, TouchSurfaceUIView.longPressDelay - 0.05)
     }
 
     func testCustomPresetStoreSavesLoadsUpdatesAndDeletes() throws {

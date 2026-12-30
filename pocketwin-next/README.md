@@ -441,8 +441,8 @@ Tap the sliders button in the stream's top bar to open the layout editor:
   inspector, saved/exported with the profile; older profiles default to
   hybrid), inspired by VoidLink's touch modes:
   - **Touchscreen + look** (default, `hybrid`): a **tap** is a left click at
-    the finger's game pixel; a **stationary press** holds the left button
-    there (press-and-hold); a one-finger **drag** holds left and moves
+    the finger's game pixel; a **long press** (0.35 s without moving) holds
+    the left button there; a one-finger **drag** holds left and moves
     relatively from the pointer's previous position instead of warping to
     the finger, so look does not snap at touch-down. Two fingers held and
     dragged press the **right** mouse button and move relatively from the
@@ -458,6 +458,14 @@ Tap the sliders button in the stream's top bar to open the layout editor:
     drags with the left button held (no relative look; use the LOOK trackpad
     or a RIGHT button widget for camera rotation).
   A cancelled touch never clicks or leaves a button held.
+
+  Why relative modes do not jump: a physical PC mouse only reports deltas,
+  so the game never sees the pointer teleport. Sending an absolute position
+  (as our old touch-down alignment and VoidLink's "Absolute Touch" mode do)
+  makes the game see one huge mouse delta from the old pointer to the finger;
+  that is the snap. Hybrid/trackpad drags send only relative movement, and
+  the long-press absolute hold is delayed to 0.35 s so ordinary taps/drags
+  never warp first.
 - Tap the **eye-slash** button in the stream top bar to hide all on-screen UI
   (top bar, touch widgets, keyboard) while keeping the game touch surface
   live. A small **eye** button appears in a letterbox bar (off the game image
