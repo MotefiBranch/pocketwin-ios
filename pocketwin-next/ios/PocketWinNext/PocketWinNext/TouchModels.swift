@@ -277,27 +277,32 @@ struct TouchWidget: Codable, Identifiable, Equatable {
 }
 
 /// How touches on the game image (outside widgets) drive the PC mouse,
-/// modelled after the touch modes popularised by VoidLink/Moonlight.
+/// modelled after VoidLink's touch modes.
 enum TouchSurfaceMode: String, Codable, CaseIterable, Identifiable {
+    /// Default. Every touch moves the cursor relatively from where it was,
+    /// like a laptop trackpad, anywhere on the screen (letterbox bars too):
+    /// tap = left click at the pointer, double-tap-drag = left hold,
+    /// two-finger tap = right click, two-finger drag = right-button look.
+    /// The pointer never jumps to the finger.
+    case trackpad
     /// Tap = click at the finger, stationary press = absolute button hold,
     /// drag = relative pointer movement so look/rotate does not snap. Two
     /// fingers hold the right button and move relative.
     case hybrid
-    /// Every touch moves the cursor relatively from where it was, like a
-    /// laptop trackpad: tap = left click, double-tap-drag = left hold,
-    /// two-finger tap = right click, two-finger drag = right-button look.
-    /// The pointer never jumps to the finger.
-    case trackpad
     /// Direct 1:1 touchscreen: every touch warps to the finger and drags with
     /// the left button held. No right-drag gesture (use LOOK or right widget).
     case direct
+
+    /// Mode used for new profiles, presets, and profiles saved before touch
+    /// modes existed.
+    static let defaultMode: TouchSurfaceMode = .trackpad
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .hybrid: return "Touchscreen + look"
-        case .trackpad: return "Trackpad"
+        case .trackpad: return "Touchpad"
         case .direct: return "Direct touchscreen"
         }
     }
@@ -307,14 +312,20 @@ enum TouchSurfaceMode: String, Codable, CaseIterable, Identifiable {
         case .hybrid:
             return "Tap clicks at the finger; drags move from the previous pointer position without jumping; a long press (0.35 s) holds left at the finger; two-finger drag holds right-click (spin/look)."
         case .trackpad:
-            return "Pointer always moves relatively from where it was: tap = left click, double-tap-drag = left hold, two-finger tap = right click, two-finger drag = right-button look. Nothing jumps to the finger."
+            return "Drag anywhere on screen to move the pointer from where it was (nothing jumps to the finger). Tap = left click at the pointer, double-tap-drag = hold left, two-finger tap = right click, two-finger drag = right-button look."
         case .direct:
-            return "Touchscreen: cursor lands at the finger and drags left-click. No relative look; use a LOOK trackpad or RIGHT button for camera rotation."
+            return "Touchscreen: cursor lands at the finger and drags left-click. No relative look; use a LOOK touchpad or RIGHT button for camera rotation."
         }
     }
 }
 
 enum TouchStyle {
+    /// Pointer gain for touchpad drags, matching VoidLink's Relative Touch
+    /// mode (4.3605 px of PC pointer movement per point of finger travel).
+    static let trackpadSensitivity: CGFloat = 4.3605
+    /// Hybrid drags move the pointer from its previous place for no-snap look.
+    static let hybridSensitivity: CGFloat = 1.6
+
     static func dragThreshold(for mode: TouchSurfaceMode) -> CGFloat {
         switch mode {
         case .hybrid: return 10
@@ -325,30 +336,51 @@ enum TouchStyle {
 
     static func dragSensitivity(for mode: TouchSurfaceMode) -> CGFloat {
         switch mode {
-        case .hybrid: return 1.6
-        case .trackpad: return 1.8
+        case .hybrid: return hybridSensitivity
+        case .trackpad: return trackpadSensitivity
         case .direct: return 1.0
         }
+    }
+
+    /// Whether a touch at `point` should drive the pointer surface. Touchpad
+    /// mode is relative and accepts touches over the whole screen, including
+    /// the letterbox bars, so the pointer can be moved and clicked from
+    /// anywhere; touchscreen modes only map touches on the aspect-fit game
+    /// rectangle because there is no game pixel under the bars.
+    static func acceptsSurfaceTouch(
+        at point: CGPoint,
+        in size: CGSize,
+        aspect: CGFloat,
+        mode: TouchSurfaceMode
+    ) -> Bool {
+        if mode == .trackpad { return true }
+        return VideoFit.normalized(point, in: size, aspect: aspect) != nil
     }
 }
 
 struct TouchProfile: Codable, Identifiable, Equatable {
+    /// Bump when a schema change needs older saves migrated. Version 1
+    /// profiles predate the Touchpad default (or saved the earliest hybrid
+    /// default), so they are migrated to Touchpad on decode.
+    static let currentVersion = 2
+
     var id: UUID
     var name: String
     var version: Int
     var updatedAt: String
     var widgets: [TouchWidget]
-    /// Touch handling for the game image outside widgets. Legacy profiles
-    /// decode as `.hybrid`.
+    /// Touch handling for the game image outside widgets. Legacy v1 profiles
+    /// migrate to `.trackpad`, the same pointer behaviour VoidLink calls
+    /// Touchpad / Relative Touch.
     var surfaceMode: TouchSurfaceMode
 
     init(
         id: UUID = UUID(),
         name: String,
-        version: Int = 1,
+        version: Int = TouchProfile.currentVersion,
         updatedAt: String = TouchProfile.now(),
         widgets: [TouchWidget],
-        surfaceMode: TouchSurfaceMode = .hybrid
+        surfaceMode: TouchSurfaceMode = .defaultMode
     ) {
         self.id = id
         self.name = name
@@ -360,12 +392,23 @@ struct TouchProfile: Codable, Identifiable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let savedVersion = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
         id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try container.decodeIfPresent(String.self, forKey: .name) ?? "Imported profile"
-        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        version = max(TouchProfile.currentVersion, savedVersion)
         updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt) ?? TouchProfile.now()
         widgets = try container.decodeIfPresent([TouchWidget].self, forKey: .widgets) ?? []
-        surfaceMode = try container.decodeIfPresent(TouchSurfaceMode.self, forKey: .surfaceMode) ?? .hybrid
+        // Decode the raw string rather than the enum so an unknown future
+        // mode falls back to the default instead of throwing.
+        let savedModeName = try container.decodeIfPresent(String.self, forKey: .surfaceMode)
+        let savedMode = savedModeName.flatMap(TouchSurfaceMode.init(rawValue:))
+        if savedVersion < TouchProfile.currentVersion {
+            // Pre-Touchpad saves did not have a mode (or had the old hybrid
+            // default saved explicitly); migrate them to Touchpad.
+            surfaceMode = .defaultMode
+        } else {
+            surfaceMode = savedMode ?? .defaultMode
+        }
     }
 
     static func now() -> String {
@@ -443,7 +486,7 @@ struct TouchProfile: Codable, Identifiable, Equatable {
 
     func sanitized() -> TouchProfile {
         var result = self
-        result.version = max(1, version)
+        result.version = max(TouchProfile.currentVersion, version)
         if result.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             result.name = "Imported profile"
         }

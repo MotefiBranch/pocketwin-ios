@@ -290,28 +290,45 @@ final class PocketWinNextTests: XCTestCase {
         XCTAssertEqual(decoded.widgets.count, 1)
         XCTAssertEqual(decoded.widgets[0].label, "Key")
         XCTAssertEqual(decoded.widgets[0].x, 0.4, accuracy: 0.0001)
-        XCTAssertEqual(decoded.surfaceMode, .hybrid)
+        XCTAssertEqual(decoded.surfaceMode, .trackpad)
         XCTAssertThrowsError(try TouchProfile.decode(Data("not json".utf8)))
     }
 
     func testTouchProfileSurfaceModeRoundTripAndEditor() throws {
-        XCTAssertEqual(TouchSurfaceMode.allCases.map(\.rawValue), ["hybrid", "trackpad", "direct"])
+        // Touchpad is the default and first picker option, matching VoidLink's
+        // default touch mode; raw values stay stable for saved profiles.
+        XCTAssertEqual(TouchSurfaceMode.allCases.map(\.rawValue), ["trackpad", "hybrid", "direct"])
         var profile = TouchProfile.standardPreset()
-        XCTAssertEqual(profile.surfaceMode, .hybrid)
-        profile.surfaceMode = .trackpad
-        profile.name = "Trackpad layout"
+        XCTAssertEqual(profile.surfaceMode, .trackpad)
+        XCTAssertEqual(profile.surfaceMode.title, "Touchpad")
+        profile.surfaceMode = .hybrid
+        profile.name = "Hybrid layout"
 
         let data = try profile.exportData()
         let decoded = try TouchProfile.decode(data)
-        XCTAssertEqual(decoded.surfaceMode, .trackpad)
+        XCTAssertEqual(decoded.surfaceMode, .hybrid)
         XCTAssertEqual(decoded, profile)
 
-        // Unknown modes fall back to the default hybrid mode.
+        // Unknown modes fall back to the default touchpad mode.
         let exotic = Data("""
         {"name": "Future export", "surfaceMode": "gyro-magic", "widgets": []}
         """.utf8)
         let fallback = try TouchProfile.decode(exotic)
-        XCTAssertEqual(fallback.surfaceMode, .hybrid)
+        XCTAssertEqual(fallback.surfaceMode, .trackpad)
+
+        // Profiles saved before v2 (including ones that explicitly saved the
+        // old hybrid default) migrate to Touchpad once; v2 keeps the choice.
+        XCTAssertEqual(decoded.version, TouchProfile.currentVersion)
+        let oldHybrid = Data("""
+        {"version": 1, "name": "Old hybrid", "surfaceMode": "hybrid", "widgets": []}
+        """.utf8)
+        let migrated = try TouchProfile.decode(oldHybrid)
+        XCTAssertEqual(migrated.surfaceMode, .trackpad)
+        XCTAssertEqual(migrated.version, TouchProfile.currentVersion)
+        let keptHybrid = Data("""
+        {"version": 2, "name": "Chosen hybrid", "surfaceMode": "hybrid", "widgets": []}
+        """.utf8)
+        XCTAssertEqual(try TouchProfile.decode(keptHybrid).surfaceMode, .hybrid)
 
         let editor = TouchProfileEditor(profile: profile)
         editor.setSurfaceMode(.direct)
@@ -322,7 +339,7 @@ final class PocketWinNextTests: XCTestCase {
         editor.setSurfaceMode(.direct)
         XCTAssertEqual(editor.profile, undoProfile)
         editor.undo()
-        XCTAssertEqual(editor.profile.surfaceMode, .trackpad)
+        XCTAssertEqual(editor.profile.surfaceMode, .hybrid)
     }
 
     func testTouchModeThresholdsAndSensitivity() {
@@ -333,10 +350,38 @@ final class PocketWinNextTests: XCTestCase {
         XCTAssertGreaterThan(TouchStyle.dragSensitivity(for: .trackpad), TouchStyle.dragSensitivity(for: .hybrid))
         XCTAssertGreaterThan(TouchStyle.dragSensitivity(for: .hybrid), TouchStyle.dragSensitivity(for: .direct))
         XCTAssertEqual(TouchStyle.dragSensitivity(for: .direct), 1.0)
+        // Touchpad pointer gain matches VoidLink's Relative Touch mode on
+        // iPhone (4.3605), so drags move the cursor at the same speed.
+        XCTAssertEqual(TouchStyle.dragSensitivity(for: .trackpad), 4.3605, accuracy: 0.0001)
         // A normal tap or the start of a drag must finish/leave pending state
         // before the stationary long-press warps the pointer to the finger.
         XCTAssertGreaterThanOrEqual(TouchSurfaceUIView.longPressDelay, 0.3)
-        XCTAssertGreaterThanOrEqual(TouchSurfaceUIView.doubleTapInterval, TouchSurfaceUIView.longPressDelay - 0.05)
+        // Double-tap-drag window matches VoidLink's quick tap interval and
+        // generous 300 pt adjacency so the two taps can be anywhere nearby.
+        XCTAssertEqual(TouchSurfaceUIView.doubleTapInterval, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(TouchSurfaceUIView.doubleTapDistance, 300, accuracy: 0.0001)
+    }
+
+    func testTouchpadAcceptsLetterboxBarsWhileTouchscreenModesDoNot() {
+        let container = CGSize(width: 852, height: 393)
+        let aspect = 16.0 / 9.0
+        let rect = VideoFit.rect(in: container, aspect: aspect)
+        let inside = CGPoint(x: rect.minX + rect.width * 0.5, y: rect.midY)
+        let leftBar = CGPoint(x: 6, y: rect.midY)
+        let rightBar = CGPoint(x: container.width - 6, y: rect.midY)
+
+        for mode in TouchSurfaceMode.allCases {
+            XCTAssertTrue(TouchStyle.acceptsSurfaceTouch(at: inside, in: container, aspect: aspect, mode: mode))
+        }
+        // Touchpad is relative, so the pointer can be moved/tapped from the
+        // black bars anywhere on screen. Touchscreen modes map game pixels
+        // and must keep ignoring the bars.
+        XCTAssertTrue(TouchStyle.acceptsSurfaceTouch(at: leftBar, in: container, aspect: aspect, mode: .trackpad))
+        XCTAssertTrue(TouchStyle.acceptsSurfaceTouch(at: rightBar, in: container, aspect: aspect, mode: .trackpad))
+        XCTAssertFalse(TouchStyle.acceptsSurfaceTouch(at: leftBar, in: container, aspect: aspect, mode: .hybrid))
+        XCTAssertFalse(TouchStyle.acceptsSurfaceTouch(at: rightBar, in: container, aspect: aspect, mode: .hybrid))
+        XCTAssertFalse(TouchStyle.acceptsSurfaceTouch(at: leftBar, in: container, aspect: aspect, mode: .direct))
+        XCTAssertFalse(TouchStyle.acceptsSurfaceTouch(at: rightBar, in: container, aspect: aspect, mode: .direct))
     }
 
     func testCustomPresetStoreSavesLoadsUpdatesAndDeletes() throws {

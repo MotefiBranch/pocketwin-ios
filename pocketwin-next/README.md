@@ -439,33 +439,40 @@ Tap the sliders button in the stream's top bar to open the layout editor:
   pixel instead of being shifted toward the centre on wider iPhones. Each
   touch profile has a **Touch Surface** mode (picked in the editor's bottom
   inspector, saved/exported with the profile; older profiles default to
-  hybrid), inspired by VoidLink's touch modes:
-  - **Touchscreen + look** (default, `hybrid`): a **tap** is a left click at
-    the finger's game pixel; a **long press** (0.35 s without moving) holds
-    the left button there; a one-finger **drag** holds left and moves
-    relatively from the pointer's previous position instead of warping to
-    the finger, so look does not snap at touch-down. Two fingers held and
-    dragged press the **right** mouse button and move relatively from the
-    current pointer position (spin character / rotate camera, as PC
-    right-drag does), releasing when either finger lifts. A short chord
-    window keeps two fingers landing together from sending a stray left
-    click.
-  - **Trackpad** (`trackpad`): the pointer never jumps to the finger.
-    One-finger drag = hover/move; tap = left click; double-tap and drag =
-    hold left (tap-drag) until lift; two-finger tap = right click; two-finger
-    drag = hold right and look. Three or more fingers are ignored.
+  Touchpad), modelled on VoidLink's **Touchpad** (formerly Relative Touch)
+  mode:
+  - **Touchpad** (default, `trackpad`; titled "Touchpad" in the UI): the
+    pointer never jumps to the finger. A one-finger drag anywhere on the
+    screen (including the black letterbox bars) moves the pointer by
+    relative deltas with VoidLink's iPhone gain of 4.3605, so the cursor
+    reaches every part of the game without absolute warps. Tap = left click
+    at the current pointer; double-tap (within 0.2 s and 300 pt) and drag =
+    hold left (tap-drag) until lift; two-finger tap = right click;
+    two-finger drag = hold right and move the pointer relatively (spin
+    character / rotate camera); three or more fingers are ignored.
+    Letterbox touches are accepted in this mode because movement is relative.
+  - **Touchscreen + look** (`hybrid`): a **tap** is a left click at the
+    finger's game pixel; a **long press** (0.35 s without moving) holds the
+    left button there; a one-finger **drag** holds left and moves relatively
+    from the pointer's previous position instead of warping to the finger,
+    so look does not snap at touch-down. Two fingers held and dragged press
+    the **right** mouse button and move relatively from the current pointer
+    position, releasing when either finger lifts. Short chord windows keep
+    two fingers landing together from sending a stray left click. Touches
+    in the letterbox bars are ignored because they have no game pixel.
   - **Direct touchscreen** (`direct`): every touch warps to the finger and
-    drags with the left button held (no relative look; use the LOOK trackpad
-    or a RIGHT button widget for camera rotation).
+    drags with the left button held (no relative look; use the LOOK touchpad
+    or a RIGHT button widget for camera rotation). Letterbox touches are
+    ignored.
   A cancelled touch never clicks or leaves a button held.
 
   Why relative modes do not jump: a physical PC mouse only reports deltas,
   so the game never sees the pointer teleport. Sending an absolute position
-  (as our old touch-down alignment and VoidLink's "Absolute Touch" mode do)
+  (as our old touch-down alignment and VoidLink's "Single Point" mode do)
   makes the game see one huge mouse delta from the old pointer to the finger;
-  that is the snap. Hybrid/trackpad drags send only relative movement, and
-  the long-press absolute hold is delayed to 0.35 s so ordinary taps/drags
-  never warp first.
+  that is the snap. Touchpad/hybrid drags send only relative movement, and
+  the hybrid long-press absolute hold is delayed to 0.35 s so ordinary
+  taps/drags never warp first.
 - Tap the **eye-slash** button in the stream top bar to hide all on-screen UI
   (top bar, touch widgets, keyboard) while keeping the game touch surface
   live. A small **eye** button appears in a letterbox bar (off the game image

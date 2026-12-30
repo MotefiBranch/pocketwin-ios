@@ -830,7 +830,7 @@ struct StreamView: View {
 struct TouchSurfaceView: UIViewRepresentable {
     var relative: Bool
     var videoAspect: CGFloat = 16.0 / 9.0
-    var surfaceMode: TouchSurfaceMode = .hybrid
+    var surfaceMode: TouchSurfaceMode = .defaultMode
     var onAbsoluteMove: (CGFloat, CGFloat) -> Void
     var onAbsoluteButton: (CGFloat, CGFloat, Int, Bool) -> Void
     var onRelativeMove: (Int, Int) -> Void
@@ -857,7 +857,7 @@ struct TouchSurfaceView: UIViewRepresentable {
 final class TouchSurfaceUIView: UIView {
     var relative = false
     var videoAspect: CGFloat = 16.0 / 9.0
-    var surfaceMode: TouchSurfaceMode = .hybrid {
+    var surfaceMode: TouchSurfaceMode = .defaultMode {
         didSet {
             guard oldValue != surfaceMode else { return }
             cancelActiveGesture()
@@ -876,9 +876,10 @@ final class TouchSurfaceUIView: UIView {
     /// finger first; only an intentional press-and-hold does.
     static let longPressDelay: TimeInterval = 0.35
     /// Taps closer together than this (and near each other) start a tap-drag
-    /// in trackpad mode, like a laptop trackpad.
-    static let doubleTapInterval: TimeInterval = 0.35
-    static let doubleTapDistance: CGFloat = 60
+    /// in touchpad mode, like a laptop trackpad. Matches VoidLink's
+    /// QUICK_TAP_TIME_INTERVAL (0.2 s) and adjacency radius (300 pt).
+    static let doubleTapInterval: TimeInterval = 0.2
+    static let doubleTapDistance: CGFloat = 300
 
     private enum SurfaceState {
         case idle
@@ -1028,14 +1029,22 @@ final class TouchSurfaceUIView: UIView {
                 continue
             }
 
-            // The game frame is aspect-fit; touches in the black letterbox
-            // bars have no game pixel underneath, so they are ignored.
-            guard let normalizedPoint = normalized(point) else { continue }
+            // Touchpad mode is relative: the pointer moves from where it
+            // already is, so a touch anywhere (including the letterbox bars)
+            // is valid. Touchscreen modes map to game pixels, so touches in
+            // the black letterbox bars have no game pixel underneath and are
+            // ignored.
+            guard TouchStyle.acceptsSurfaceTouch(
+                at: point,
+                in: bounds.size,
+                aspect: videoAspect,
+                mode: surfaceMode
+            ) else { continue }
 
             if surfaceMode == .trackpad {
                 handleTrackpadBegan(touch, at: point)
             } else {
-                handleTouchscreenBegan(touch, at: point, normalizedPoint: normalizedPoint)
+                handleTouchscreenBegan(touch, at: point, normalizedPoint: clampedNormalized(point))
             }
         }
     }
