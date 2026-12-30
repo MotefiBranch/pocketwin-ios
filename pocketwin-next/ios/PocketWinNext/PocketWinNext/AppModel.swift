@@ -147,7 +147,11 @@ final class AppModel: ObservableObject {
             scheduleCoverPrefetch()
             return true
         } catch {
-            connection = .offline(Self.describe(error))
+            if error is CancellationError || Task.isCancelled {
+                connection = .offline("Connection check was cancelled. Tap Connect to try again.")
+            } else {
+                connection = .offline(Self.describe(error))
+            }
             return false
         }
     }
@@ -161,27 +165,71 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshCatalog(using api: BridgeAPI) async {
-        connection = .connecting
-        do {
-            let remote = try await api.refreshCatalog()
+        let previous = connection
+        // Keep the current status while refreshing an online connection so
+        // SwiftUI's pull-to-refresh does not churn the view mid-request.
+        if !previous.isOnline {
+            connection = .connecting
+        }
+        // The refresh gesture can be cancelled by SwiftUI (scroll settling,
+        // view updates). Run the request detached so a cancelled gesture can
+        // never abort the HTTP call or poison the connection state.
+        let result = await Task.detached(priority: .userInitiated) { () -> Result<[CatalogGame], Error> in
+            do {
+                return .success(try await api.refreshCatalog())
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        switch result {
+        case .success(let remote):
             games = remote
             connection = .online
-            if let health = try? await api.health() {
+            let health = await Task.detached(priority: .utility) { () -> BridgeHealth? in
+                try? await api.health()
+            }.value
+            if let health {
                 applyStreamPort(health.streamPort)
             }
             saveCaches()
             scheduleCoverPrefetch()
-        } catch {
+        case .failure(let error):
+            if error is CancellationError || Task.isCancelled {
+                // A cancelled refresh is not an offline PC; restore the last
+                // real state so Play and the badge stay usable.
+                if previous.isOnline {
+                    connection = .online
+                } else if case .offline = previous {
+                    connection = previous
+                } else {
+                    connection = .offline("Refresh was cancelled. Tap the status pill to retry.")
+                }
+                return
+            }
             connection = .offline(Self.describe(error))
         }
     }
 
     /// Quietly pull the bridge's latest catalog while the library stays open.
-    /// The bridge rescans in the background, so this surfaces new downloads
-    /// without a manual refresh or disturbing the connection indicator.
+    /// This also recovers an offline badge once the PC answers again.
     func syncCatalog() async {
-        guard let api, connection.isOnline else { return }
-        guard let remote = try? await api.catalog() else { return }
+        guard let api else { return }
+        if connection.isBusy { return }
+        let result = await Task.detached(priority: .utility) { () -> Result<[CatalogGame], Error> in
+            do {
+                return .success(try await api.catalog())
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        guard case .success(let remote) = result else { return }
+        let wasOffline = !connection.isOnline
+        if wasOffline {
+            connection = .online
+            if let health = try? await api.health() {
+                applyStreamPort(health.streamPort)
+            }
+        }
         guard remote != games else { return }
         games = remote
         saveCaches()
@@ -312,13 +360,8 @@ final class AppModel: ObservableObject {
             )
             return
         }
-        guard connection.isOnline else {
-            playAlert = PlayAlert(
-                title: "PC offline",
-                message: "\(game.subtitle) can only launch while the PC bridge is connected.\n\n\(connection.detail)"
-            )
-            return
-        }
+        // Never hard-block on a stale offline badge: try the bridge directly,
+        // and a successful launch also flips the connection back to online.
         guard launchingGameID == nil else { return }
         launchingGameID = game.id
         Task { [weak self] in
@@ -326,6 +369,7 @@ final class AppModel: ObservableObject {
             defer { self.launchingGameID = nil }
             do {
                 let response = try await api.launch(gameID: game.id)
+                self.connection = .online
                 playAlert = PlayAlert(
                     title: response.alreadyRunning ? "Already running" : "Launched",
                     message: response.alreadyRunning
