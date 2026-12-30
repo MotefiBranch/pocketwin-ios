@@ -434,8 +434,12 @@ Tap the sliders button in the stream's top bar to open the layout editor:
 - Touches are mapped against the exact aspect-fit **video rectangle** (the
   same `VideoFit` geometry used to draw the game frame), not the whole screen.
   Letterbox bars are ignored for taps, so clicks land on the intended game
-  pixel instead of being shifted toward the centre on wider iPhones. Dragging
-  a held touch past the video edge clamps to the nearest game edge.
+  pixel instead of being shifted toward the centre on wider iPhones. On the
+  main touch surface, a tap is a left click at the touch-down point, while
+  dragging past a small threshold holds the **right** mouse button and moves
+  the pointer (spin character / rotate camera, as PC right-drag does) until
+  lift; a cancelled touch never clicks. Dragging a held touch past the video
+  edge clamps to the nearest game edge.
 - Tap the **eye-slash** button in the stream top bar to hide all on-screen UI
   (top bar, touch widgets, keyboard) while keeping the game touch surface
   live. A small **eye** button appears in a letterbox bar (off the game image

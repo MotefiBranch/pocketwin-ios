@@ -820,7 +820,19 @@ final class TouchSurfaceUIView: UIView {
     private var accumY: CGFloat = 0
     private var totalMove: CGFloat = 0
     private var primaryDown = false
+    private var dragButtonDown = false
+    private var touchStartPoint = CGPoint.zero
+    private var touchStartNormalized = CGPoint(x: 0.5, y: 0.5)
     private var lastNormalized = CGPoint(x: 0.5, y: 0.5)
+
+    /// A short press is a left click; moving past this many points turns the
+    /// same touch into a right-button drag (spin/look/aim) without lifting.
+    static let dragThreshold: CGFloat = 10
+
+    /// Whether movement from a touch-down point has become a drag.
+    static func isDrag(from start: CGPoint, to point: CGPoint, threshold: CGFloat = dragThreshold) -> Bool {
+        hypot(point.x - start.x, point.y - start.y) >= threshold
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard primaryTouch == nil, let touch = touches.first else { return }
@@ -838,13 +850,17 @@ final class TouchSurfaceUIView: UIView {
             guard let normalizedPoint = normalized(point) else { return }
             primaryTouch = touch
             lastPoint = point
+            touchStartPoint = point
             accumX = 0
             accumY = 0
             totalMove = 0
             lastNormalized = normalizedPoint
+            touchStartNormalized = normalizedPoint
+            primaryDown = false
+            dragButtonDown = false
+            // Hover to the touch point only. A tap clicks on lift; moving
+            // past the threshold starts a right-button drag (look/spin).
             onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
-            onAbsoluteButton?(normalizedPoint.x, normalizedPoint.y, 0, true)
-            primaryDown = true
         }
     }
 
@@ -868,32 +884,54 @@ final class TouchSurfaceUIView: UIView {
             let normalizedPoint = clampedNormalized(point)
             lastNormalized = normalizedPoint
             lastPoint = point
+            if !dragButtonDown && !primaryDown {
+                if Self.isDrag(from: touchStartPoint, to: point) {
+                    // Physical PC behaviour in most Unity/3D games: hold the
+                    // right button while dragging to rotate the character or
+                    // camera. The same touch can keep dragging without lifting.
+                    dragButtonDown = true
+                    onAbsoluteButton?(normalizedPoint.x, normalizedPoint.y, 1, true)
+                }
+            }
             onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = primaryTouch, touches.contains(touch) else { return }
-        finish(touch)
+        finish(touch, cancelled: false)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = primaryTouch, touches.contains(touch) else { return }
-        finish(touch)
+        finish(touch, cancelled: true)
     }
 
-    private func finish(_ touch: UITouch) {
+    private func finish(_ touch: UITouch, cancelled: Bool) {
         if relative {
             // A short tap without movement is a left click at the current
             // pointer position; dragging rotates the game camera.
-            if totalMove < 12 {
+            if !cancelled && totalMove < 12 {
                 onRelativeButton?(0, true)
                 onRelativeButton?(0, false)
             }
+        } else if dragButtonDown {
+            // End the right-button drag; a cancelled touch never clicks.
+            onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 1, false)
         } else if primaryDown {
             onAbsoluteButton?(lastNormalized.x, lastNormalized.y, 0, false)
+        } else if !cancelled {
+            // Touchscreen tap: a left click at the original touch-down point.
+            // Hold the button briefly so a game frame never misses the pair.
+            let x = touchStartNormalized.x
+            let y = touchStartNormalized.y
+            onAbsoluteButton?(x, y, 0, true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
+                self?.onAbsoluteButton?(x, y, 0, false)
+            }
         }
         primaryDown = false
+        dragButtonDown = false
         primaryTouch = nil
     }
 

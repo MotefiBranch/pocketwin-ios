@@ -528,6 +528,18 @@ final class PocketWinNextTests: XCTestCase {
         XCTAssertEqual(clampedOther.y, 0, accuracy: 0.0001)
     }
 
+    func testAbsoluteTouchTapVsDragThreshold() {
+        let start = CGPoint(x: 200, y: 200)
+        // Small finger wobble during a tap stays a click.
+        XCTAssertFalse(TouchSurfaceUIView.isDrag(from: start, to: CGPoint(x: 205, y: 204)))
+        // Moving past the threshold turns the same touch into a right-drag.
+        XCTAssertTrue(TouchSurfaceUIView.isDrag(from: start, to: CGPoint(x: 210, y: 200)))
+        XCTAssertTrue(TouchSurfaceUIView.isDrag(from: start, to: CGPoint(x: 200, y: 215)))
+        // Diagonal movement uses Euclidean distance, not per-axis.
+        XCTAssertFalse(TouchSurfaceUIView.isDrag(from: start, to: CGPoint(x: 207, y: 207)))
+        XCTAssertTrue(TouchSurfaceUIView.isDrag(from: start, to: CGPoint(x: 208, y: 208)))
+    }
+
     func testHiddenUIRestoreButtonStaysOffTheGame() {
         let button = CGSize(width: 36, height: 32)
         let landscape = CGSize(width: 852, height: 393)
