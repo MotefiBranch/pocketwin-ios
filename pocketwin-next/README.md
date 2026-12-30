@@ -441,16 +441,18 @@ Tap the sliders button in the stream's top bar to open the layout editor:
   inspector, saved/exported with the profile; older profiles default to
   Touchpad), modelled on VoidLink's **Touchpad** (formerly Relative Touch)
   mode:
-  - **Touchpad** (default, `trackpad`; titled "Touchpad" in the UI): the
-    pointer never jumps to the finger. A one-finger drag anywhere on the
-    screen (including the black letterbox bars) moves the pointer by
-    relative deltas with VoidLink's iPhone gain of 4.3605, so the cursor
-    reaches every part of the game without absolute warps. Tap = left click
-    at the current pointer; double-tap (within 0.2 s and 300 pt) and drag =
-    hold left (tap-drag) until lift; two-finger tap = right click;
-    two-finger drag = hold right and move the pointer relatively (spin
-    character / rotate camera); three or more fingers are ignored.
-    Letterbox touches are accepted in this mode because movement is relative.
+  - **Touchpad** (default, `trackpad`; titled "Touchpad" in the UI): a
+    one-finger drag anywhere on the screen (including the black letterbox
+    bars) moves the pointer by relative deltas with VoidLink's iPhone gain of
+    4.3605, so the cursor reaches every part of the game without absolute
+    warps and look never snaps. A clean tap moves the cursor to the finger
+    and left-clicks there, so items can be tapped directly anywhere on the
+    picture; double-tap (within 0.2 s and 300 pt) and drag holds left from
+    the finger (tap-drag) until lift; two-finger tap moves to the fingers'
+    midpoint and right-clicks there; two-finger drag holds right and moves
+    the pointer relatively (spin character / rotate camera); three or more
+    fingers are ignored. Letterbox touches are accepted in this mode because
+    movement is relative (taps clamp to the nearest game edge).
   - **Touchscreen + look** (`hybrid`): a **tap** is a left click at the
     finger's game pixel; a **long press** (0.35 s without moving) holds the
     left button there; a one-finger **drag** holds left and moves relatively

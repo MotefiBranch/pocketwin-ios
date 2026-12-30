@@ -312,7 +312,7 @@ enum TouchSurfaceMode: String, Codable, CaseIterable, Identifiable {
         case .hybrid:
             return "Tap clicks at the finger; drags move from the previous pointer position without jumping; a long press (0.35 s) holds left at the finger; two-finger drag holds right-click (spin/look)."
         case .trackpad:
-            return "Drag anywhere on screen to move the pointer from where it was (nothing jumps to the finger). Tap = left click at the pointer, double-tap-drag = hold left, two-finger tap = right click, two-finger drag = right-button look."
+            return "Drag anywhere on screen to move the pointer from where it was (nothing jumps to the finger). A clean tap moves the pointer to your finger and clicks there; double-tap-drag holds left from the finger; two-finger tap right-clicks at the fingers; two-finger drag holds right-button look from the current pointer."
         case .direct:
             return "Touchscreen: cursor lands at the finger and drags left-click. No relative look; use a LOOK touchpad or RIGHT button for camera rotation."
         }

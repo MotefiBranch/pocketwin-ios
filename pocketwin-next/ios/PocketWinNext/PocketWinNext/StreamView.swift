@@ -913,6 +913,7 @@ final class TouchSurfaceUIView: UIView {
     private var lastTapPoint = CGPoint.zero
     private var delayedTapButton: Int?
     private var delayedTapRelease: DispatchWorkItem?
+    private var delayedTapPoint = CGPoint.zero
 
     /// Whether movement from a touch-down point has become a drag.
     static func isDrag(from start: CGPoint, to point: CGPoint, threshold: CGFloat = dragThreshold) -> Bool {
@@ -953,27 +954,32 @@ final class TouchSurfaceUIView: UIView {
         onRelativeMove?(dx, dy)
     }
 
-    /// A quick tap button pair held briefly so a game frame never misses it.
-    private func sendRelativeClick(_ button: Int) {
-        releasePendingRelativeTap()
-        onRelativeButton?(button, true)
+    /// Tap in Touchpad mode: move the cursor to the finger's game point and
+    /// click there, so items can be tapped directly anywhere on the picture.
+    /// The pointer only moves on a clean tap; drags never warp. The button is
+    /// held briefly so a game frame never misses it.
+    private func sendAbsoluteClick(_ point: CGPoint, button: Int) {
+        releasePendingTap()
+        onAbsoluteButton?(point.x, point.y, button, true)
         delayedTapButton = button
+        delayedTapPoint = point
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.delayedTapButton == button else { return }
             self.delayedTapButton = nil
             self.delayedTapRelease = nil
-            self.onRelativeButton?(button, false)
+            self.onAbsoluteButton?(point.x, point.y, button, false)
         }
         delayedTapRelease = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: work)
     }
 
-    private func releasePendingRelativeTap() {
+    private func releasePendingTap() {
         guard let button = delayedTapButton else { return }
+        let point = delayedTapPoint
         delayedTapRelease?.cancel()
         delayedTapRelease = nil
         delayedTapButton = nil
-        onRelativeButton?(button, false)
+        onAbsoluteButton?(point.x, point.y, button, false)
     }
 
     private func resetSurface() {
@@ -1009,7 +1015,7 @@ final class TouchSurfaceUIView: UIView {
         case .idle, .pendingLeft, .suppress, .trackpadSingle, .trackpadMulti:
             break
         }
-        releasePendingRelativeTap()
+        releasePendingTap()
         resetSurface()
     }
 
@@ -1296,12 +1302,13 @@ final class TouchSurfaceUIView: UIView {
     private func handleTrackpadBegan(_ touch: UITouch, at point: CGPoint) {
         switch surfaceState {
         case .idle:
-            releasePendingRelativeTap()
+            releasePendingTap()
             activeTouches.append(touch)
             guard activeTouches.count == 1, let first = activeTouches.first else { return }
             primaryTouch = first
             lastPoint = point
             touchStartPoint = point
+            touchStartNormalized = clampedNormalized(point)
             accumX = 0
             accumY = 0
             trackpadMoved = false
@@ -1310,9 +1317,15 @@ final class TouchSurfaceUIView: UIView {
                 && now - lastTapTime <= Self.doubleTapInterval
                 && hypot(point.x - lastTapPoint.x, point.y - lastTapPoint.y) <= Self.doubleTapDistance
             if isDoubleTap {
-                // Second quick tap: hold left from touch-down so dragging is a
-                // laptop-style tap-drag. A plain lift is a second click.
+                // Second quick tap: put the pointer on this finger (the first
+                // tap already clicked there) and hold left from touch-down so
+                // dragging is a laptop-style tap-drag starting at the finger.
+                // A plain lift is a second click.
                 lastTapTime = 0
+                let clamped = clampedNormalized(point)
+                touchStartNormalized = clamped
+                lastNormalized = clamped
+                onAbsoluteMove?(clamped.x, clamped.y)
                 surfaceState = .trackpadLeft(first)
                 onRelativeButton?(0, true)
             } else {
@@ -1323,7 +1336,7 @@ final class TouchSurfaceUIView: UIView {
             if activeTouches.count >= 2 {
                 if case .trackpadLeft = surfaceState {
                     // A second finger cancels a tap-drag.
-                    releasePendingRelativeTap()
+                    releasePendingTap()
                     onRelativeButton?(0, false)
                 }
                 beginTrackpadMulti()
@@ -1407,8 +1420,9 @@ final class TouchSurfaceUIView: UIView {
         case .trackpadSingle(let touch):
             if ending.contains(where: { $0 === touch }) {
                 if !cancelled && !trackpadMoved {
-                    // Short tap without movement: left click at the pointer.
-                    sendRelativeClick(0)
+                    // Clean tap: warp to the finger and left click there, so
+                    // items can be tapped directly from anywhere on screen.
+                    sendAbsoluteClick(touchStartNormalized, button: 0)
                     lastTapTime = touch.timestamp
                     lastTapPoint = touchStartPoint
                 }
@@ -1439,7 +1453,8 @@ final class TouchSurfaceUIView: UIView {
             // A two-finger tap that never dragged is a right click; a
             // cancelled gesture never clicks.
             if !cancelled && !trackpadMoved && activeTouches.count == 2 {
-                sendRelativeClick(1)
+                // Two-finger tap: warp to the fingers' midpoint and right click.
+                sendAbsoluteClick(clampedNormalized(centroid(of: activeTouches)), button: 1)
             }
             for item in ending { removeActive(item) }
             if activeTouches.isEmpty {
