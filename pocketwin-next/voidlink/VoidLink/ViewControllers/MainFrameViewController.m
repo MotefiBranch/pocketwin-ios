@@ -3660,8 +3660,8 @@ static NSMutableSet* hostList;
         // Reuse the pinned server certificate from a previous successful pair
         // so an already-paired client can fetch the app list over HTTPS.
         TemporaryHost *savedHost = nil;
-        @synchronized(self->hostList) {
-            for (TemporaryHost *candidate in self->hostList) {
+        @synchronized(hostList) {
+            for (TemporaryHost *candidate in hostList) {
                 if (candidate.uuid.length &&
                     [candidate.uuid caseInsensitiveCompare:newHost.uuid] == NSOrderedSame) {
                     savedHost = candidate;
@@ -3678,11 +3678,11 @@ static NSMutableSet* hostList;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!self->_pocketWinPreparing) return;
             self->_selectedHost = newHost;
-            @synchronized(self->hostList) {
+            @synchronized(hostList) {
                 if (savedHost != nil) {
-                    [self->hostList removeObject:savedHost];
+                    [hostList removeObject:savedHost];
                 }
-                [self->hostList addObject:newHost];
+                [hostList addObject:newHost];
             }
             [self pocketwinStartPairingOrAppListForHost:newHost];
         });
