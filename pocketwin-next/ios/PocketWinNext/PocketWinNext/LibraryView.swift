@@ -56,13 +56,17 @@ struct LibraryView: View {
                 await app.refreshCatalog()
             }
             .task {
-                // The bridge rescans the library every ~15 s; poll its cached
-                // catalog so downloads appear while this screen stays open.
+                // The bridge rescans its library on every catalog request, so
+                // a light poll here surfaces downloads while this screen stays
+                // open. Returning to the Library triggers an immediate refresh.
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 5_000_000_000)
                     if Task.isCancelled { break }
                     await app.syncCatalog()
                 }
+            }
+            .onAppear {
+                Task { await app.syncCatalog() }
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from pocketwin_bridge.catalog import (
@@ -141,41 +139,30 @@ def test_catalog_refresh_builds_stable_ids_and_titles(tmp_path):
     assert catalog.list_games("no-such-game") == []
 
 
-def test_auto_refresh_finds_games_downloaded_after_startup(tmp_path):
+def test_refresh_if_stale_detects_changes_on_demand(tmp_path):
     library = tmp_path / "XLibrary"
     make_game(library / "First Game", "First.exe")
     catalog = GameCatalog(make_config(tmp_path, roots=[library]))
     assert [g.title for g in catalog.refresh()] == ["First Game"]
 
-    catalog.start_auto_refresh(0.02)
-    try:
-        # A download completes into a new folder while the bridge keeps running.
-        make_game(library / "Downloaded Game", "Downloaded.exe", unity=True)
-        deadline = time.monotonic() + 3.0
-        titles = []
-        while time.monotonic() < deadline:
-            titles = [g.title for g in catalog.list_games()]
-            if "Downloaded Game" in titles:
-                break
-            time.sleep(0.02)
-        assert sorted(titles) == ["Downloaded Game", "First Game"]
+    # A download completes into a new folder while the bridge keeps running.
+    make_game(library / "Downloaded Game", "Downloaded.exe", unity=True)
+    assert [g.title for g in catalog.list_games()] == ["First Game"]
+    assert sorted(g.title for g in catalog.refresh_if_stale(0.0)) == [
+        "Downloaded Game",
+        "First Game",
+    ]
 
-        # A removed game disappears on a later scan too.
-        (library / "First Game" / "First.exe").unlink()
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
-            if [g.title for g in catalog.list_games()] == ["Downloaded Game"]:
-                break
-            time.sleep(0.02)
-        assert [g.title for g in catalog.list_games()] == ["Downloaded Game"]
-    finally:
-        catalog.stop_auto_refresh()
+    # A minimum interval coalesces rapid phone requests onto the last scan.
+    make_game(library / "Third Game", "Third.exe")
+    assert "Third Game" not in [g.title for g in catalog.refresh_if_stale(60.0)]
+    with catalog._scan_lock:
+        catalog._last_scan = float("-inf")
+    assert "Third Game" in [g.title for g in catalog.refresh_if_stale(60.0)]
 
-
-def test_auto_refresh_can_be_disabled(tmp_path):
-    catalog = GameCatalog(make_config(tmp_path, roots=[tmp_path / "XLibrary"]))
-    catalog.start_auto_refresh(0)
-    assert catalog._watch_thread is None
+    # A removed game disappears on the next on-demand check too.
+    (library / "First Game" / "First.exe").unlink()
+    assert "First Game" not in [g.title for g in catalog.refresh_if_stale(0.0)]
 
 
 def test_catalog_launches_the_tapped_game_by_id(tmp_path):

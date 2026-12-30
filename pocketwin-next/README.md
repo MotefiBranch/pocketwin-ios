@@ -55,7 +55,7 @@ pocketwin-next/
 │   │   ├── windows_backend.py  # Windows window discovery, mss capture, SendInput
 │   │   ├── status.py           # Launch/waiting status frames
 │   │   └── main.py             # `serve`, `login-f95`, `import-cookies`, `list`, `refresh`
-│   ├── tests/                  # 144 fixture-backed tests
+│   ├── tests/                  # 143 fixture-backed tests
 │   ├── bridge.example.json
 │   ├── start_bridge.bat
 │   └── requirements.txt
@@ -251,11 +251,13 @@ The app flow:
 1. **Setup** asks for the PC bridge address (`http://<pc-ip>:9780`) and the
    pairing token; it verifies the token against `/catalog` before saving.
 2. **Library** shows a cover grid with a small PC connection pill, search,
-   pull-to-refresh and a single Settings gear. The bridge rescans library roots
-   in the background every ~15 s (`catalogScanSeconds`), pull-to-refresh /
-   launch triggers an immediate rescan via `POST /catalog/refresh`, and the
-   open Library polls the cached catalog every 5 s so new downloads appear
-   without restarting the bridge or the app.
+   pull-to-refresh and a single Settings gear. Every phone catalog request
+   doubles as a PC library check: `GET /catalog` rescans the library roots
+   before answering (coalesced by `catalogRefreshMinSeconds`, default 0 =
+   always fresh), as does a missing-game detail request and stream launch, so
+   new downloads appear on the next ask without background polling, a bridge
+   restart, or a separate refresh call. Pull-to-refresh calls
+   `POST /catalog/refresh` explicitly.
 3. Tapping a game opens its **detail page**: hero art, title, developer,
    version, updated date, Play, sections for description (with Read more),
    genres/tags, horizontal gallery with a full-screen viewer, and source rows

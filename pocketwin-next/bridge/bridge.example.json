@@ -18,5 +18,5 @@
   "audioAllowDefaultSwap": false,
   "audioJitterChunks": 8,
   "audioFallbackGraceSeconds": 2.0,
-  "catalogScanSeconds": 15.0
+  "catalogRefreshMinSeconds": 0.0
 }

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import os
 import re
 import subprocess
@@ -22,8 +21,6 @@ from typing import Any, Callable, Optional
 
 from .config import BridgeConfig
 from .processes import find_running_process
-
-log = logging.getLogger("pocketwin.catalog")
 
 _IGNORED_DIRS = {
     "_commonredist",
@@ -195,13 +192,12 @@ class GameCatalog:
         self._clock = clock or time.time
         self._process_probe = process_probe or find_running_process
         self._lock = threading.RLock()
-        self._scan_lock = threading.Lock()
+        self._scan_lock = threading.RLock()
         self._games: dict[str, CatalogGame] = {}
         self._running: dict[str, Any] = {}
         self._state: dict[str, dict] = {}
         self._loaded = False
-        self._watch_stop = threading.Event()
-        self._watch_thread: Optional[threading.Thread] = None
+        self._last_scan = float("-inf")
 
     # ------------------------------------------------------------------- state
     def _load_state(self) -> None:
@@ -274,53 +270,22 @@ class GameCatalog:
                     if saved.get("title"):
                         game.title = str(saved["title"])
                 self._games = discovered
+                self._last_scan = time.monotonic()
         return self.list_games()
 
-    def start_auto_refresh(self, interval_seconds: float = 15.0) -> None:
-        """Rescan library roots in the background so new downloads appear.
+    def refresh_if_stale(self, min_interval: float = 0.0) -> list[CatalogGame]:
+        """Rescan on demand unless a scan finished within ``min_interval``.
 
-        A zero or negative interval disables automatic scanning.
+        Catalog requests call this so phone asks double as PC checks; the
+        scan lock coalesces concurrent requests onto one filesystem scan.
         """
-        interval = float(interval_seconds)
-        if interval <= 0:
-            return
-        with self._lock:
-            if self._watch_thread is not None and self._watch_thread.is_alive():
-                return
-            self._watch_stop.clear()
-            self._watch_thread = threading.Thread(
-                target=self._auto_refresh_loop,
-                args=(interval,),
-                name="pw-catalog-watch",
-                daemon=True,
-            )
-            self._watch_thread.start()
-
-    def stop_auto_refresh(self) -> None:
-        self._watch_stop.set()
-        with self._lock:
-            thread = self._watch_thread
-            self._watch_thread = None
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=2.0)
-
-    def _auto_refresh_loop(self, interval: float) -> None:
-        known = {game.id for game in self.list_games()}
-        while not self._watch_stop.wait(interval):
-            try:
-                games = self.refresh()
-            except Exception:
-                log.exception("Automatic catalog scan failed")
-                continue
-            current = {game.id for game in games}
-            added = current - known
-            removed = known - current
-            if added:
-                titles = ", ".join(sorted(game.title for game in games if game.id in added))
-                log.info("Library scan found new game(s): %s", titles)
-            if removed:
-                log.info("Library scan removed %d game(s).", len(removed))
-            known = current
+        interval = max(0.0, float(min_interval))
+        if interval > 0 and time.monotonic() - self._last_scan < interval:
+            return self.list_games()
+        with self._scan_lock:
+            if interval > 0 and time.monotonic() - self._last_scan < interval:
+                return self.list_games()
+            return self.refresh()
 
     def _iter_game_folders(self, root: Path):
         """Yield (game folder, forced executable) for one configured root.

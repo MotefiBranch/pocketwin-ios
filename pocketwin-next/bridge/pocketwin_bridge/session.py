@@ -402,6 +402,14 @@ class SessionManager:
                 raise SessionError("A game stream is already active. Close it on the other device first.")
             game = self.catalog.get(hello.game_id)
             if game is None:
+                # Phone asks double as PC checks: a game downloaded since the
+                # last scan can still be launched by its stable ID.
+                try:
+                    self.catalog.refresh_if_stale(0.0)
+                except Exception:
+                    log.exception("Could not rescan the library before launch")
+                game = self.catalog.get(hello.game_id)
+            if game is None:
                 raise SessionError("That game is not in the PC catalog.")
             try:
                 launched = self.catalog.launch(hello.game_id)

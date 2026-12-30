@@ -117,23 +117,37 @@ def test_health_is_public_but_everything_else_requires_token(api_env):
     assert wrong.json()["error"]["code"] == "unauthorised"
 
 
-def test_catalog_refresh_endpoint_rescans_disk(api_env, tmp_path):
+def test_catalog_get_checks_the_pc_library_without_polling(api_env):
     env = api_env
     library = env.app.config.library_roots[0]
     assert {g["title"] for g in requests.get(
         f"{env.base}/catalog", headers=headers(env), timeout=5
     ).json()["games"]} == {"Post Nut Calamity", "Other Game"}
 
+    # A game downloaded after startup appears on the very next phone ask,
+    # without a background scan, restart, or separate refresh call.
     make_game(library / "Just Downloaded", "JustDownloaded.exe")
-    refreshed = requests.post(
-        f"{env.base}/catalog/refresh", headers=headers(env), timeout=5
-    )
-    assert refreshed.status_code == 200
-    titles = {g["title"] for g in refreshed.json()["games"]}
+    listed = requests.get(f"{env.base}/catalog", headers=headers(env), timeout=5)
+    titles = {g["title"] for g in listed.json()["games"]}
     assert "Just Downloaded" in titles
-    # The cached catalog GET reflects the rescan immediately.
-    cached = requests.get(f"{env.base}/catalog", headers=headers(env), timeout=5)
-    assert "Just Downloaded" in {g["title"] for g in cached.json()["games"]}
+
+    # Removing the folder drops it on the next ask as well.
+    (library / "Just Downloaded" / "JustDownloaded.exe").unlink()
+    after = requests.get(f"{env.base}/catalog", headers=headers(env), timeout=5)
+    assert "Just Downloaded" not in {g["title"] for g in after.json()["games"]}
+
+    # A detail request for a game that appeared on disk also rescans before
+    # deciding the ID is unknown.
+    from pocketwin_bridge.catalog import _game_id
+
+    exe = make_game(library / "Detail Only", "DetailOnly.exe")
+    detail = requests.get(
+        f"{env.base}/games/{_game_id(exe.resolve())}",
+        headers=headers(env),
+        timeout=5,
+    )
+    assert detail.status_code == 200
+    assert detail.json()["game"]["title"] == "Detail Only"
 
 
 def test_catalog_detail_gallery_and_image_delivery(api_env):

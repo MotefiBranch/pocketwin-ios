@@ -209,7 +209,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
             exc,
         )
         stream_server = None
-    stack.catalog.start_auto_refresh(config.catalog_scan_seconds)
     print()
     print("PocketWin Next bridge is running")
     print(f"  API          http://{server.server_address[0]}:{server.server_address[1]}/api/v1")
@@ -231,7 +230,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         print("\nStopping PocketWin Next bridge...", flush=True)
     finally:
-        stack.catalog.stop_auto_refresh()
         if stream_server is not None:
             stream_server.stop()
         stack.sessions.shutdown()

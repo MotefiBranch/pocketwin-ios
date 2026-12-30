@@ -48,7 +48,7 @@ class BridgeConfig:
     audio_allow_default_swap: bool = False
     audio_jitter_chunks: int = 8
     audio_fallback_grace_seconds: float = 2.0
-    catalog_scan_seconds: float = 15.0
+    catalog_refresh_min_seconds: float = 0.0
 
     @property
     def token_path(self) -> Path:
@@ -123,7 +123,7 @@ class BridgeConfig:
             "audioAllowDefaultSwap": "audio_allow_default_swap",
             "audioJitterChunks": "audio_jitter_chunks",
             "audioFallbackGraceSeconds": "audio_fallback_grace_seconds",
-            "catalogScanSeconds": "catalog_scan_seconds",
+            "catalogRefreshMinSeconds": "catalog_refresh_min_seconds",
         }
         for json_key, attr in key_map.items():
             if json_key in raw:

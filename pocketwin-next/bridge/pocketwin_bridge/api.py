@@ -215,6 +215,11 @@ class ApiHandler(BaseHTTPRequestHandler):
 
             if path in {"/api/v1/catalog", "/api/v1/catalog/"} and method == "GET":
                 q = (query.get("q") or [""])[0]
+                # Every phone catalog request is also a PC library check, so
+                # downloads appear without background polling or a restart.
+                app.catalog.refresh_if_stale(
+                    getattr(app.config, "catalog_refresh_min_seconds", 0.0)
+                )
                 self._send_json(200, {"games": [g.to_public() for g in app.catalog.list_games(q)]})
                 return
 
@@ -246,6 +251,11 @@ class ApiHandler(BaseHTTPRequestHandler):
     def _dispatch_game(self, method: str, game_id: str, action: Optional[str], query: dict) -> None:
         app = self.app
         game = app.catalog.get(game_id)
+        if game is None:
+            # The phone may be asking about a game the catalog has not seen
+            # yet (or whose folder just came back), so rescan once before 404.
+            app.catalog.refresh_if_stale(0.0)
+            game = app.catalog.get(game_id)
         if game is None:
             self._send_error(404, "game_not_found", "That game is not in the PC catalog.")
             return
