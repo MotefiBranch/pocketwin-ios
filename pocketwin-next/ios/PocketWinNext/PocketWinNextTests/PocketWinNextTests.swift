@@ -465,4 +465,90 @@ final class PocketWinNextTests: XCTestCase {
         session.setInputLocked(true)
         XCTAssertTrue(session.inputLocked)
     }
+
+    // MARK: - Video fit / touch mapping / hidden UI
+
+    func testVideoFitMatchesAspectFitImageInLandscapeAndPortrait() {
+        let landscape = CGSize(width: 852, height: 393)
+        let landscapeRect = VideoFit.rect(in: landscape, aspect: 16.0 / 9.0)
+        XCTAssertEqual(landscapeRect.height, 393, accuracy: 0.001)
+        XCTAssertEqual(landscapeRect.width, 393 * 16.0 / 9.0, accuracy: 0.001)
+        XCTAssertEqual(landscapeRect.minY, 0, accuracy: 0.001)
+        XCTAssertEqual(landscapeRect.midX, landscape.width / 2, accuracy: 0.001)
+        XCTAssertGreaterThan(landscapeRect.minX, 60)
+
+        let portrait = CGSize(width: 393, height: 852)
+        let portraitRect = VideoFit.rect(in: portrait, aspect: 16.0 / 9.0)
+        XCTAssertEqual(portraitRect.width, 393, accuracy: 0.001)
+        XCTAssertEqual(portraitRect.height, 393 * 9.0 / 16.0, accuracy: 0.001)
+        XCTAssertEqual(portraitRect.minX, 0, accuracy: 0.001)
+        XCTAssertEqual(portraitRect.midY, portrait.height / 2, accuracy: 0.001)
+
+        // A matching 16:9 container fills it exactly; invalid aspects fall back
+        // to the full container instead of dividing by zero.
+        let matching = VideoFit.rect(in: CGSize(width: 640, height: 360), aspect: 16.0 / 9.0)
+        XCTAssertEqual(matching.width, 640, accuracy: 0.001)
+        XCTAssertEqual(matching.height, 360, accuracy: 0.001)
+        let invalid = VideoFit.rect(in: CGSize(width: 500, height: 400), aspect: 0)
+        XCTAssertEqual(invalid.width, 500, accuracy: 0.001)
+        XCTAssertEqual(invalid.height, 400, accuracy: 0.001)
+    }
+
+    func testTouchMappingUsesFittedGameRectNotFullScreen() {
+        let container = CGSize(width: 852, height: 393)
+        let aspect = 16.0 / 9.0
+        let rect = VideoFit.rect(in: container, aspect: aspect)
+
+        // 10% inside the video from the left edge, 25% from the top must stay
+        // 0.10 / 0.25 even though the game is pillar-boxed on the screen.
+        let touch = CGPoint(x: rect.minX + rect.width * 0.10, y: rect.minY + rect.height * 0.25)
+        let mapped = VideoFit.normalized(touch, in: container, aspect: aspect)
+        XCTAssertNotNil(mapped)
+        XCTAssertEqual(mapped?.x ?? -1, 0.10, accuracy: 0.0001)
+        XCTAssertEqual(mapped?.y ?? -1, 0.25, accuracy: 0.0001)
+
+        // Edges of the video map to 0 and 1.
+        let topLeft = VideoFit.normalized(CGPoint(x: rect.minX, y: rect.minY), in: container, aspect: aspect)
+        XCTAssertEqual(topLeft?.x ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(topLeft?.y ?? -1, 0, accuracy: 0.0001)
+        let bottomRight = VideoFit.normalized(CGPoint(x: rect.maxX, y: rect.maxY), in: container, aspect: aspect)
+        XCTAssertEqual(bottomRight?.x ?? -1, 1, accuracy: 0.0001)
+        XCTAssertEqual(bottomRight?.y ?? -1, 1, accuracy: 0.0001)
+
+        // Black bars are not game pixels, so taps there do nothing.
+        XCTAssertNil(VideoFit.normalized(CGPoint(x: 8, y: rect.midY), in: container, aspect: aspect))
+        XCTAssertNil(VideoFit.normalized(CGPoint(x: container.width - 8, y: rect.midY), in: container, aspect: aspect))
+
+        // Dragging a held touch beyond the video clamps to the nearest edge.
+        let clamped = VideoFit.clampedNormalized(CGPoint(x: -50, y: container.height + 50), in: container, aspect: aspect)
+        XCTAssertEqual(clamped.x, 0, accuracy: 0.0001)
+        XCTAssertEqual(clamped.y, 1, accuracy: 0.0001)
+        let clampedOther = VideoFit.clampedNormalized(CGPoint(x: container.width + 50, y: -50), in: container, aspect: aspect)
+        XCTAssertEqual(clampedOther.x, 1, accuracy: 0.0001)
+        XCTAssertEqual(clampedOther.y, 0, accuracy: 0.0001)
+    }
+
+    func testHiddenUIRestoreButtonStaysOffTheGame() {
+        let button = CGSize(width: 36, height: 32)
+        let landscape = CGSize(width: 852, height: 393)
+        let landscapeVideo = VideoFit.rect(in: landscape, aspect: 16.0 / 9.0)
+        let landscapeCenter = VideoFit.restoreButtonCenter(in: landscape, aspect: 16.0 / 9.0, buttonSize: button)
+        // Sits in the right pillar bar, vertically centred.
+        XCTAssertGreaterThan(landscapeCenter.x - button.width / 2, landscapeVideo.maxX)
+        XCTAssertLessThan(landscapeCenter.x + button.width / 2, landscape.width)
+        XCTAssertEqual(landscapeCenter.y, landscape.height / 2, accuracy: 0.001)
+
+        let portrait = CGSize(width: 393, height: 852)
+        let portraitVideo = VideoFit.rect(in: portrait, aspect: 16.0 / 9.0)
+        let portraitCenter = VideoFit.restoreButtonCenter(in: portrait, aspect: 16.0 / 9.0, buttonSize: button)
+        // Sits in the bottom letterbox bar, horizontally centred.
+        XCTAssertGreaterThan(portraitCenter.y - button.height / 2, portraitVideo.maxY)
+        XCTAssertEqual(portraitCenter.x, portrait.width / 2, accuracy: 0.001)
+
+        // With no bars at all it falls back to the top-right corner.
+        let full = CGSize(width: 640, height: 360)
+        let fullCenter = VideoFit.restoreButtonCenter(in: full, aspect: 16.0 / 9.0, buttonSize: button)
+        XCTAssertEqual(fullCenter.x, full.width - button.width / 2 - 10, accuracy: 0.001)
+        XCTAssertEqual(fullCenter.y, button.height / 2 + 10, accuracy: 0.001)
+    }
 }

@@ -55,6 +55,7 @@ struct StreamView: View {
     @State private var showProfileExporter = false
     @State private var exportDocument = TouchProfileDocument(profile: TouchProfile.standardPreset())
     @State private var profileAlert: String?
+    @State private var uiHidden = false
 
     init(game: CatalogGame, endpoint: StreamEndpoint) {
         self.game = game
@@ -74,17 +75,19 @@ struct StreamView: View {
 
             if let image = stream.image {
                 GeometryReader { proxy in
+                    let rect = VideoFit.rect(in: proxy.size, aspect: videoAspect)
                     Image(uiImage: image)
                         .resizable()
                         .interpolation(.medium)
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
                 }
                 .ignoresSafeArea()
             }
 
             TouchSurfaceView(
                 relative: false,
+                videoAspect: videoAspect,
                 onAbsoluteMove: { x, y in
                     lastCursor = CGPoint(x: x, y: y)
                     stream.movePointer(x: Double(x), y: Double(y))
@@ -107,7 +110,7 @@ struct StreamView: View {
                 if editingProfile {
                     TouchEditorLayer(editor: editor, selectedID: $selectedWidgetID)
                         .ignoresSafeArea()
-                } else {
+                } else if !uiHidden {
                     TouchControlsLayer(profile: editor.profile, input: inputActions)
                         .allowsHitTesting(true)
                 }
@@ -117,21 +120,27 @@ struct StreamView: View {
                 statusOverlay
             }
 
-            VStack(spacing: 0) {
-                topBar
-                if stream.canSendInput && editingProfile {
-                    editorToolbar
-                        .padding(.horizontal, 12)
-                        .padding(.top, 8)
-                    Spacer(minLength: 0)
-                    editorInspector
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 10)
-                } else {
-                    Spacer()
-                    if stream.canSendInput {
-                        if showKeyboard {
-                            keyboardBar
+            if stream.canSendInput && uiHidden {
+                hiddenRestoreControl
+            }
+
+            if !uiHidden {
+                VStack(spacing: 0) {
+                    topBar
+                    if stream.canSendInput && editingProfile {
+                        editorToolbar
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                        Spacer(minLength: 0)
+                        editorInspector
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 10)
+                    } else {
+                        Spacer()
+                        if stream.canSendInput {
+                            if showKeyboard {
+                                keyboardBar
+                            }
                         }
                     }
                 }
@@ -139,6 +148,9 @@ struct StreamView: View {
         }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
+        .onChange(of: stream.canSendInput) { canSend in
+            if !canSend { uiHidden = false }
+        }
         .fileImporter(
             isPresented: $showProfileImporter,
             allowedContentTypes: [.json],
@@ -288,6 +300,10 @@ struct StreamView: View {
                     beginEditing()
                 }
                 .accessibilityLabel("Edit touch controls")
+                hudButton("eye.slash", active: false) {
+                    hideInterface()
+                }
+                .accessibilityLabel("Hide on-screen controls")
 
                 Button {
                     stream.releaseAllInputs()
@@ -332,6 +348,61 @@ struct StreamView: View {
         )
         .padding(.horizontal, 12)
         .padding(.top, 8)
+    }
+
+    /// Aspect ratio of the latest decoded frame; before the first frame the
+    /// requested 1280x720 stream size applies.
+    private var videoAspect: CGFloat {
+        if let image = stream.image, image.size.height > 0 {
+            return image.size.width / image.size.height
+        }
+        return 1280.0 / 720.0
+    }
+
+    private var hiddenRestoreControl: some View {
+        GeometryReader { proxy in
+            let buttonSize = CGSize(width: 36, height: 32)
+            let center = VideoFit.restoreButtonCenter(
+                in: proxy.size,
+                aspect: videoAspect,
+                buttonSize: buttonSize
+            )
+            Button {
+                showInterface()
+            } label: {
+                Image(systemName: "eye")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(width: buttonSize.width, height: buttonSize.height)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.black.opacity(0.32))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.22), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show on-screen controls")
+            .position(center)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func hideInterface() {
+        stream.releaseAllInputs()
+        showKeyboard = false
+        keyboardFocused = false
+        withAnimation(.easeInOut(duration: 0.15)) {
+            uiHidden = true
+        }
+    }
+
+    private func showInterface() {
+        withAnimation(.easeInOut(duration: 0.15)) {
+            uiHidden = false
+        }
     }
 
     private var streamSummary: String {
@@ -712,6 +783,7 @@ struct StreamView: View {
 
 struct TouchSurfaceView: UIViewRepresentable {
     var relative: Bool
+    var videoAspect: CGFloat = 16.0 / 9.0
     var onAbsoluteMove: (CGFloat, CGFloat) -> Void
     var onAbsoluteButton: (CGFloat, CGFloat, Int, Bool) -> Void
     var onRelativeMove: (Int, Int) -> Void
@@ -726,6 +798,7 @@ struct TouchSurfaceView: UIViewRepresentable {
 
     func updateUIView(_ uiView: TouchSurfaceUIView, context: Context) {
         uiView.relative = relative
+        uiView.videoAspect = videoAspect
         uiView.onAbsoluteMove = onAbsoluteMove
         uiView.onAbsoluteButton = onAbsoluteButton
         uiView.onRelativeMove = onRelativeMove
@@ -735,6 +808,7 @@ struct TouchSurfaceView: UIViewRepresentable {
 
 final class TouchSurfaceUIView: UIView {
     var relative = false
+    var videoAspect: CGFloat = 16.0 / 9.0
     var onAbsoluteMove: ((CGFloat, CGFloat) -> Void)?
     var onAbsoluteButton: ((CGFloat, CGFloat, Int, Bool) -> Void)?
     var onRelativeMove: ((Int, Int) -> Void)?
@@ -750,18 +824,26 @@ final class TouchSurfaceUIView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard primaryTouch == nil, let touch = touches.first else { return }
-        primaryTouch = touch
-        lastPoint = touch.location(in: self)
-        accumX = 0
-        accumY = 0
-        totalMove = 0
+        let point = touch.location(in: self)
         if relative {
+            primaryTouch = touch
+            lastPoint = point
+            accumX = 0
+            accumY = 0
+            totalMove = 0
             primaryDown = false
         } else {
-            let point = normalized(lastPoint)
-            lastNormalized = point
-            onAbsoluteMove?(point.x, point.y)
-            onAbsoluteButton?(point.x, point.y, 0, true)
+            // The game frame is aspect-fit; touches in the black letterbox
+            // bars have no game pixel underneath, so they are not clicks.
+            guard let normalizedPoint = normalized(point) else { return }
+            primaryTouch = touch
+            lastPoint = point
+            accumX = 0
+            accumY = 0
+            totalMove = 0
+            lastNormalized = normalizedPoint
+            onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
+            onAbsoluteButton?(normalizedPoint.x, normalizedPoint.y, 0, true)
             primaryDown = true
         }
     }
@@ -783,7 +865,7 @@ final class TouchSurfaceUIView: UIView {
                 onRelativeMove?(dx, dy)
             }
         } else {
-            let normalizedPoint = normalized(point)
+            let normalizedPoint = clampedNormalized(point)
             lastNormalized = normalizedPoint
             lastPoint = point
             onAbsoluteMove?(normalizedPoint.x, normalizedPoint.y)
@@ -815,11 +897,86 @@ final class TouchSurfaceUIView: UIView {
         primaryTouch = nil
     }
 
-    private func normalized(_ point: CGPoint) -> CGPoint {
-        guard bounds.width > 0, bounds.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+    private func normalized(_ point: CGPoint) -> CGPoint? {
+        VideoFit.normalized(point, in: bounds.size, aspect: videoAspect)
+    }
+
+    private func clampedNormalized(_ point: CGPoint) -> CGPoint {
+        VideoFit.clampedNormalized(point, in: bounds.size, aspect: videoAspect)
+    }
+}
+
+// MARK: - Video fit geometry
+
+/// Shared geometry for the aspect-fit game image and the touch surface.
+/// Keeping both on the same fitted rectangle removes the horizontal/vertical
+/// offset that occurred when touches were normalized against the whole screen.
+enum VideoFit {
+    static func rect(in container: CGSize, aspect: CGFloat) -> CGRect {
+        guard container.width > 0, container.height > 0,
+              aspect.isFinite, aspect > 0 else {
+            return CGRect(origin: .zero, size: container)
+        }
+        let containerAspect = container.width / container.height
+        let size: CGSize
+        if containerAspect > aspect {
+            size = CGSize(width: container.height * aspect, height: container.height)
+        } else {
+            size = CGSize(width: container.width, height: container.width / aspect)
+        }
+        return CGRect(
+            x: (container.width - size.width) / 2,
+            y: (container.height - size.height) / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    /// Normalize a point only when it lands on the fitted game image.
+    static func normalized(_ point: CGPoint, in container: CGSize, aspect: CGFloat) -> CGPoint? {
+        let rect = rect(in: container, aspect: aspect)
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        guard point.x >= rect.minX, point.x <= rect.maxX,
+              point.y >= rect.minY, point.y <= rect.maxY else {
+            return nil
+        }
         return CGPoint(
-            x: min(1, max(0, point.x / bounds.width)),
-            y: min(1, max(0, point.y / bounds.height))
+            x: min(1, max(0, (point.x - rect.minX) / rect.width)),
+            y: min(1, max(0, (point.y - rect.minY) / rect.height))
+        )
+    }
+
+    /// Normalize for drags: once a touch starts on the game, moving past its
+    /// edge clamps to the nearest game edge instead of stopping or wrapping.
+    static func clampedNormalized(_ point: CGPoint, in container: CGSize, aspect: CGFloat) -> CGPoint {
+        let rect = rect(in: container, aspect: aspect)
+        guard rect.width > 0, rect.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+        return CGPoint(
+            x: min(1, max(0, (point.x - rect.minX) / rect.width)),
+            y: min(1, max(0, (point.y - rect.minY) / rect.height))
+        )
+    }
+
+    /// Where the small "show controls" button sits while the UI is hidden.
+    /// Prefer the black letterbox bars so it never covers the game at all.
+    static func restoreButtonCenter(in container: CGSize, aspect: CGFloat, buttonSize: CGSize) -> CGPoint {
+        let rect = rect(in: container, aspect: aspect)
+        let margin: CGFloat = 6
+        let rightBar = container.width - rect.maxX
+        let leftBar = rect.minX
+        let bottomBar = container.height - rect.maxY
+        if rightBar >= buttonSize.width + margin * 2 {
+            return CGPoint(x: rect.maxX + rightBar / 2, y: container.height / 2)
+        }
+        if leftBar >= buttonSize.width + margin * 2 {
+            return CGPoint(x: leftBar / 2, y: container.height / 2)
+        }
+        if bottomBar >= buttonSize.height + margin * 2 {
+            return CGPoint(x: container.width / 2, y: rect.maxY + bottomBar / 2)
+        }
+        return CGPoint(
+            x: container.width - buttonSize.width / 2 - 10,
+            y: buttonSize.height / 2 + 10
         )
     }
 }

@@ -431,6 +431,15 @@ Tap the sliders button in the stream's top bar to open the layout editor:
   Back also saves it. Widgets never swallow touches outside their own bounds,
   so the rest of the screen remains the pointer surface and PC keyboard/mouse
   stay untouched.
+- Touches are mapped against the exact aspect-fit **video rectangle** (the
+  same `VideoFit` geometry used to draw the game frame), not the whole screen.
+  Letterbox bars are ignored for taps, so clicks land on the intended game
+  pixel instead of being shifted toward the centre on wider iPhones. Dragging
+  a held touch past the video edge clamps to the nearest game edge.
+- Tap the **eye-slash** button in the stream top bar to hide all on-screen UI
+  (top bar, touch widgets, keyboard) while keeping the game touch surface
+  live. A small **eye** button appears in a letterbox bar (off the game image
+  when one exists) to bring the UI back; held inputs are released on hiding.
 
 iOS unit tests (`PocketWinNextTests`) cover endpoint normalisation, metadata
 decoding/fallback rules, Keychain round-trip, virtual-key/chord parsing,
