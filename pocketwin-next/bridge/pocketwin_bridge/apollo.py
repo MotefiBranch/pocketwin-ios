@@ -314,9 +314,12 @@ class ApolloCatalogSync:
         self,
         config: BridgeConfig,
         client_factory: Optional[Callable[[], Optional[ApolloClient]]] = None,
+        audio_isolator_factory: Optional[Callable[[CatalogGame], Any]] = None,
     ) -> None:
         self.config = config
         self._client_factory = client_factory
+        self._audio_isolator_factory = audio_isolator_factory
+        self._audio_isolator: Any = None
         self._lock = threading.Lock()
         self._state_path = config.apollo_sync_path
         self._credential_store = ApolloCredentialStore(config.apollo_credentials_path)
@@ -537,6 +540,39 @@ class ApolloCatalogSync:
 
     # ----- launch / pairing -----
 
+    def _stop_audio_isolation(self) -> None:
+        isolator, self._audio_isolator = self._audio_isolator, None
+        if isolator is None:
+            return
+        try:
+            isolator.stop()
+        except Exception:
+            log.exception("Could not stop host audio isolation")
+
+    def _start_audio_isolation(self, game: CatalogGame) -> None:
+        self._stop_audio_isolation()
+        if self._audio_isolator_factory is None:
+            return
+        try:
+            isolator = self._audio_isolator_factory(game)
+            if isolator is None:
+                return
+            isolator.start()
+            self._audio_isolator = isolator
+            log.info("Host audio isolation requested for %s", game.executable)
+        except Exception:
+            log.exception("Could not start host audio isolation for %s", game.id)
+
+    def audio_isolation_status(self) -> Optional[dict]:
+        with self._lock:
+            isolator = self._audio_isolator
+            describe = getattr(isolator, "describe", None) if isolator is not None else None
+            return describe() if callable(describe) else None
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._stop_audio_isolation()
+
     def prepare_stream(self, game: CatalogGame, request_host: str = "") -> StreamTarget:
         """Ensure one game is in Apollo and return where VoidLink connects."""
         with self._lock:
@@ -564,6 +600,7 @@ class ApolloCatalogSync:
             if payload["uuid"] in self._state["pending_delete"]:
                 self._state["pending_delete"].remove(payload["uuid"])
             self._save_state()
+            self._start_audio_isolation(game)
             current_app = str(data.get("current_app") or "").upper()
             host = (self.config.apollo_public_host or "").strip() or request_host
             if not host or host in {"0.0.0.0", "::", "localhost", "127.0.0.1", "::1"}:

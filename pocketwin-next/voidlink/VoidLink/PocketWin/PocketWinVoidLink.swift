@@ -41,6 +41,7 @@ final class PocketWinVoidLink: NSObject {
     private var appModel: AppModel?
     private var hosting: UIViewController?
     private var apiObserver: AnyCancellable?
+    private var overlayPresentRetries = 0
 
     private override init() {
         super.init()
@@ -73,14 +74,36 @@ final class PocketWinVoidLink: NSObject {
 
     @objc(pocketWinMainFrameDidAppear)
     func mainFrameDidAppear() {
+        overlayPresentRetries = 0
         presentOverlayIfNeeded()
     }
 
     private func presentOverlayIfNeeded() {
         guard let hosting, let mainFrame else { return }
+        guard hosting.presentingViewController == nil else { return }
         let presenter: UIViewController = mainFrame.navigationController ?? mainFrame
-        guard presenter.presentedViewController == nil else { return }
-        presenter.present(hosting, animated: false)
+        // Wait until the main frame has actually finished its transition and
+        // is in the window hierarchy; presenting during a pop or while another
+        // controller (loading frame, alert) is on top is silently dropped by
+        // UIKit.
+        guard presenter.viewIfLoaded?.window != nil,
+              presenter.presentedViewController == nil else {
+            scheduleOverlayPresentationRetry()
+            return
+        }
+        presenter.present(hosting, animated: false) { [weak self] in
+            if hosting.presentingViewController == nil {
+                self?.scheduleOverlayPresentationRetry()
+            }
+        }
+    }
+
+    private func scheduleOverlayPresentationRetry() {
+        guard overlayPresentRetries < 20 else { return }
+        overlayPresentRetries += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.presentOverlayIfNeeded()
+        }
     }
 
     // MARK: - Stream handoff

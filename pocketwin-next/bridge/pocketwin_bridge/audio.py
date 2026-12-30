@@ -29,7 +29,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Iterable, Optional, Protocol
 
 log = logging.getLogger("pocketwin.audio")
 
@@ -469,6 +469,46 @@ def default_render_device_lookup(name_substring: str) -> Optional[str]:
     return None
 
 
+def preferred_physical_render_device_id(
+    exclude_name: str = "", exclude_id: str = ""
+) -> Optional[str]:
+    """Best-effort physical output when the system default is the virtual cable."""
+    if os.name != "nt":
+        return None
+    import comtypes
+    from pycaw.constants import DEVICE_STATE, EDataFlow
+    from pycaw.pycaw import AudioUtilities
+
+    virtual_tokens = ("cable", "vb-audio", "steam streaming", "voicemeeter", "virtual")
+    excluded = exclude_name.lower()
+    preferred: list[str] = []
+    others: list[str] = []
+    comtypes.CoInitialize()
+    try:
+        devices = AudioUtilities.GetAllDevices(
+            data_flow=EDataFlow.eRender.value,
+            device_state=DEVICE_STATE.ACTIVE.value,
+        )
+        for device in devices:
+            name = (device.FriendlyName or "").strip()
+            lowered = name.lower()
+            device_id = str(device.id or "")
+            if not device_id.startswith("{0.0.0") or device_id == exclude_id:
+                continue
+            if (excluded and excluded in lowered) or any(tok in lowered for tok in virtual_tokens):
+                continue
+            if "headphone" in lowered or "speaker" in lowered:
+                preferred.append(device_id)
+            else:
+                others.append(device_id)
+        return (preferred or others or [None])[0]
+    finally:
+        try:
+            comtypes.CoUninitialize()
+        except Exception:
+            pass
+
+
 # ----------------------------------------------------------- Process helpers
 def default_process_tree(root_pid: int) -> list[int]:
     if os.name != "nt":
@@ -763,6 +803,474 @@ class ProcessTreeAudioRouter:
                 log.debug("Failed to close audio policy", exc_info=True)
 
 
+# --------------------------------------------------- Host isolation (Apollo)
+def _normalized_exe(path: Any) -> str:
+    try:
+        return os.path.normcase(os.path.abspath(os.fspath(path)))
+    except Exception:
+        return os.path.normcase(str(path))
+
+
+def default_game_pids(executable: Any) -> list[int]:
+    """Return ``executable``'s live PIDs and their descendant processes."""
+    if os.name != "nt":
+        return []
+    import psutil
+
+    target = _normalized_exe(executable)
+    roots: list[int] = []
+    for proc in psutil.process_iter(["pid", "exe"]):
+        try:
+            exe = proc.info.get("exe")
+            if not exe:
+                exe = proc.exe()
+            if exe and _normalized_exe(exe) == target:
+                roots.append(int(proc.info["pid"]))
+        except Exception:
+            continue
+    pids: set[int] = set(roots)
+    for pid in roots:
+        try:
+            pids.update(int(child.pid) for child in psutil.Process(pid).children(recursive=True))
+        except Exception:
+            pass
+    return sorted(pids)
+
+
+class WindowsAudioSessionIndex:
+    """Caches active render endpoints and enumerates their audio session PIDs.
+
+    Creating pycaw ``AudioUtilities`` device wrappers reads every property on
+    every endpoint and takes hundreds of milliseconds. The isolator only needs
+    session process IDs, so it activates ``IAudioSessionManager2`` directly on
+    an endpoint list that is refreshed every few seconds. Call from one COM
+    apartment/thread.
+    """
+
+    def __init__(
+        self,
+        refresh_interval: float = 5.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if os.name != "nt":
+            raise RuntimeError("Windows audio sessions are only available on Windows.")
+        self.refresh_interval = refresh_interval
+        self._clock = clock
+        self._managers: list[Any] = []
+        self._refreshed_at = float("-inf")
+        self._closed = False
+        import comtypes
+
+        comtypes.CoInitialize()
+        self._com_initialized = True
+
+    def _refresh(self) -> None:
+        import comtypes
+        from pycaw.api.mmdeviceapi import IMMDeviceEnumerator
+        from pycaw.constants import CLSID_MMDeviceEnumerator, DEVICE_STATE, EDataFlow
+        from pycaw.pycaw import IAudioSessionManager2
+
+        self._managers = []
+        enumerator = comtypes.CoCreateInstance(
+            CLSID_MMDeviceEnumerator,
+            IMMDeviceEnumerator,
+            comtypes.CLSCTX_INPROC_SERVER,
+        )
+        collection = enumerator.EnumAudioEndpoints(
+            EDataFlow.eRender.value, DEVICE_STATE.ACTIVE.value
+        )
+        managers: list[Any] = []
+        for index in range(collection.GetCount()):
+            try:
+                device = collection.Item(index)
+                interface = device.Activate(
+                    IAudioSessionManager2._iid_, comtypes.CLSCTX_ALL, None
+                )
+                managers.append(interface.QueryInterface(IAudioSessionManager2))
+            except Exception:
+                continue
+        self._managers = managers
+        self._refreshed_at = self._clock()
+
+    def pids(self) -> set[int]:
+        if self._closed:
+            return set()
+        from pycaw.pycaw import IAudioSessionControl2
+
+        if (
+            not self._managers
+            or self._clock() - self._refreshed_at >= self.refresh_interval
+        ):
+            self._refresh()
+        pids: set[int] = set()
+        for manager in self._managers:
+            try:
+                sessions = manager.GetSessionEnumerator()
+                for index in range(sessions.GetCount()):
+                    try:
+                        control = sessions.GetSession(index)
+                        if control is None:
+                            continue
+                        control2 = control.QueryInterface(IAudioSessionControl2)
+                        pid = int(control2.GetProcessId())
+                        if pid > 0:
+                            pids.add(pid)
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+        return pids
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._managers = []
+        if getattr(self, "_com_initialized", False):
+            self._com_initialized = False
+            try:
+                import comtypes
+
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
+
+
+def default_render_audio_session_pids() -> set[int]:
+    """PIDs that currently own an audio session on any active render endpoint."""
+    if os.name != "nt":
+        return set()
+    index = None
+    try:
+        index = WindowsAudioSessionIndex()
+        return index.pids()
+    except Exception:
+        log.debug("Could not enumerate Windows audio sessions", exc_info=True)
+        return set()
+    finally:
+        if index is not None:
+            index.close()
+
+
+class HostAudioIsolator:
+    """Keep non-game PC audio off Apollo's temporary default audio sink.
+
+    Apollo captures its system default loopback and, for the duration of a
+    stream, makes its configured ``virtual_sink`` (the PocketWin cable) the
+    default render device. Windows keeps existing streams on their old
+    endpoint, but anything that starts playing while the stream is live lands
+    in the cable as well. This worker pins every other audio-owning process to
+    the physical playback device the user had before the stream started, so
+    the phone only receives the launched game.
+    """
+
+    def __init__(
+        self,
+        game_executable: Any,
+        *,
+        route_device_name: str = "CABLE-B Input",
+        target_device_name: str = "",
+        policy: Any = None,
+        registry: Any = None,
+        game_pids: Optional[Callable[[Any], Iterable[int]]] = None,
+        session_pids: Optional[Callable[[], Iterable[int]]] = None,
+        exe_lookup: Optional[Callable[[int], Optional[str]]] = None,
+        render_lookup: Optional[Callable[[str], Optional[str]]] = None,
+        default_ids: Optional[Callable[[], dict[int, str]]] = None,
+        physical_lookup: Optional[Callable[[str, str], Optional[str]]] = None,
+        pid_alive: Optional[Callable[[int], bool]] = None,
+        poll_interval: float = 0.25,
+        reassert_interval: float = 1.0,
+        launch_grace_seconds: float = 45.0,
+        missing_game_grace_seconds: float = 5.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.game_executable = os.fspath(game_executable)
+        self.route_device_name = route_device_name
+        self.target_device_name = target_device_name
+        self.policy = policy
+        self.registry = registry
+        self._game_pids = game_pids or default_game_pids
+        self._session_pids = session_pids
+        self._session_index: Optional[WindowsAudioSessionIndex] = None
+        self._exe_lookup = exe_lookup or default_exe_lookup
+        self._render_lookup = render_lookup or default_render_device_lookup
+        self._default_ids = default_ids or current_default_playback_ids
+        self._physical_lookup = physical_lookup or preferred_physical_render_device_id
+        if pid_alive is None:
+            if os.name == "nt":
+                def pid_alive(pid: int) -> bool:
+                    import psutil
+
+                    try:
+                        return psutil.pid_exists(int(pid))
+                    except Exception:
+                        return False
+            else:
+                pid_alive = lambda pid: True  # noqa: E731
+        self._pid_alive = pid_alive
+        self.poll_interval = poll_interval
+        self.reassert_interval = reassert_interval
+        self.launch_grace_seconds = launch_grace_seconds
+        self.missing_game_grace_seconds = missing_game_grace_seconds
+        self._clock = clock
+
+        self._owns_policy = policy is None
+        self._stop = threading.Event()
+        self._state_lock = threading.RLock()
+        self._thread: Optional[threading.Thread] = None
+        self._started_at: Optional[float] = None
+        self._target_packed: Optional[str] = None
+        self._target_missing = False
+        self._target_label = "physical playback device"
+        self._routed: set[int] = set()
+        self._touched: set[int] = set()
+        self._last_asserted: dict[int, float] = {}
+        self._backups: dict[str, Optional[dict[str, Any]]] = {}
+        self._seen_game = False
+        self._game_missing_since: Optional[float] = None
+        self._cleaned = False
+
+    def start(self) -> None:
+        with self._state_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._cleaned = False
+            self._last_asserted.clear()
+            self._started_at = self._clock()
+            self._thread = threading.Thread(target=self._run, name="pw-host-audio-isolator", daemon=True)
+            self._thread.start()
+
+    def _ensure_policy(self) -> None:
+        if self.policy is not None or not self._owns_policy or os.name != "nt":
+            return
+        try:
+            self.policy = WindowsAudioPolicy()
+        except Exception:
+            log.warning("Host audio isolation is unavailable on this machine", exc_info=True)
+            self.policy = None
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        if thread is None or not thread.is_alive():
+            with self._state_lock:
+                self._thread = None
+        self._cleanup()
+
+    def _ensure_session_index(self) -> None:
+        if self._session_pids is not None or self._session_index is not None or os.name != "nt":
+            return
+        try:
+            self._session_index = WindowsAudioSessionIndex()
+        except Exception:
+            log.warning("Host audio session enumeration is unavailable on this machine", exc_info=True)
+            self._session_index = None
+
+    def _run(self) -> None:
+        # COM objects must be used from the thread that created them.
+        self._ensure_policy()
+        self._ensure_session_index()
+        try:
+            while not self._stop.is_set():
+                try:
+                    self._tick()
+                except Exception:
+                    log.exception("Host audio isolation tick failed")
+                self._stop.wait(self.poll_interval)
+        finally:
+            self._cleanup()
+
+    # ---------------------------------------------------------------- helpers
+    def _resolve_target(self) -> None:
+        try:
+            if self.target_device_name:
+                device_id = self._render_lookup(self.target_device_name)
+            else:
+                cable_id = None
+                try:
+                    cable_id = self._render_lookup(self.route_device_name)
+                except Exception:
+                    cable_id = None
+                ids = self._default_ids() or {}
+                candidates = [str(dev) for dev in ids.values() if dev and dev != cable_id]
+                device_id = candidates[0] if candidates else None
+                if not device_id:
+                    device_id = self._physical_lookup(self.route_device_name, str(cable_id or ""))
+        except Exception:
+            log.warning("Could not resolve the physical playback device", exc_info=True)
+            device_id = None
+        if device_id:
+            self._target_packed = packed_device_id(str(device_id))
+            self._target_label = str(device_id)
+        else:
+            self._target_missing = True
+            log.warning(
+                "No physical playback device distinct from %r was found; host audio isolation is limited.",
+                self.route_device_name,
+            )
+
+    def _game_pid_set(self) -> set[int]:
+        try:
+            return {int(pid) for pid in (self._game_pids(self.game_executable) or []) if int(pid) > 0}
+        except Exception:
+            log.debug("Could not enumerate game processes", exc_info=True)
+            return set()
+
+    def _session_pid_set(self) -> set[int]:
+        try:
+            if self._session_pids is not None:
+                raw = self._session_pids()
+            elif self._session_index is not None:
+                raw = self._session_index.pids()
+            else:
+                raw = default_render_audio_session_pids()
+            return {int(pid) for pid in (raw or []) if int(pid) > 0}
+        except Exception:
+            log.warning("Could not enumerate audio sessions", exc_info=True)
+            return set()
+
+    def _snapshot_exe(self, exe: str) -> None:
+        if exe in self._backups:
+            return
+        try:
+            self._backups[exe] = self.registry.snapshot(exe) if self.registry is not None else None
+        except Exception:
+            log.exception("Could not snapshot persisted audio route for %s", exe)
+            self._backups[exe] = None
+
+    def _clear_pid(self, pid: int) -> None:
+        if self.policy is None:
+            return
+        for role in ALL_ROLES:
+            try:
+                self.policy.set_route(pid, role, None)
+            except Exception:
+                log.debug("Could not clear audio route for pid %s role %s", pid, role, exc_info=True)
+
+    def _route_pid(self, pid: int, packed: str) -> bool:
+        results: list[int] = []
+        try:
+            results = [self.policy.set_route(pid, role, packed) for role in ALL_ROLES]
+        except Exception:
+            log.exception("set_route failed for pid %s", pid)
+            self._touched.add(pid)
+            return False
+        if any(result == S_OK for result in results):
+            self._touched.add(pid)
+        return bool(results) and all(result == S_OK for result in results)
+
+    def _tick(self) -> None:
+        now = self._clock()
+        if self._target_packed is None and not self._target_missing:
+            self._resolve_target()
+
+        game_tree = self._game_pid_set()
+        if game_tree:
+            self._seen_game = True
+            self._game_missing_since = None
+        elif self._seen_game:
+            if self._game_missing_since is None:
+                self._game_missing_since = now
+            elif now - self._game_missing_since >= self.missing_game_grace_seconds:
+                self._stop.set()
+                return
+        elif self._started_at is not None and now - self._started_at >= self.launch_grace_seconds:
+            log.info("Game %s never started; stopping host audio isolation.", self.game_executable)
+            self._stop.set()
+            return
+
+        game_exe = _normalized_exe(self.game_executable)
+        session_pids = self._session_pid_set()
+        if self.policy is not None and self._target_packed:
+            for pid in sorted(session_pids):
+                if pid in game_tree:
+                    if pid in self._routed or pid in self._touched:
+                        self._clear_pid(pid)
+                        self._routed.discard(pid)
+                        self._touched.discard(pid)
+                        self._last_asserted.pop(pid, None)
+                    continue
+                exe = self._exe_lookup(pid)
+                if exe and _normalized_exe(exe) == game_exe:
+                    if pid in self._routed or pid in self._touched:
+                        self._clear_pid(pid)
+                        self._routed.discard(pid)
+                        self._touched.discard(pid)
+                        self._last_asserted.pop(pid, None)
+                    continue
+                if pid in self._routed:
+                    last = self._last_asserted.get(pid, float("-inf"))
+                    if now - last >= self.reassert_interval:
+                        self._route_pid(pid, self._target_packed)
+                        self._last_asserted[pid] = now
+                    continue
+                if exe:
+                    self._snapshot_exe(exe)
+                if self._route_pid(pid, self._target_packed):
+                    self._routed.add(pid)
+                    self._last_asserted[pid] = now
+                    log.info("Isolated non-game audio for pid %s (%s) -> %s", pid, exe or "unknown", self._target_label)
+
+            for pid in list(self._routed | self._touched):
+                if pid in game_tree or pid in session_pids:
+                    continue
+                if not self._pid_alive(pid):
+                    self._clear_pid(pid)
+                    self._routed.discard(pid)
+                    self._touched.discard(pid)
+                    self._last_asserted.pop(pid, None)
+                    # _clear_pid may have re-added the PID to _touched; forget it.
+                    self._touched.discard(pid)
+
+    def _cleanup(self) -> None:
+        with self._state_lock:
+            if self._cleaned:
+                return
+            self._cleaned = True
+            if self.policy is not None:
+                for pid in list(self._routed | self._touched):
+                    self._clear_pid(pid)
+            self._routed.clear()
+            self._touched.clear()
+            self._last_asserted.clear()
+            if self.registry is not None:
+                for exe, snapshot in list(self._backups.items()):
+                    try:
+                        self.registry.restore(exe, snapshot)
+                    except Exception:
+                        log.exception("Could not restore persisted audio route for %s", exe)
+            self._backups.clear()
+            index, self._session_index = self._session_index, None
+            policy, self.policy = self.policy, None
+            owned, self._owns_policy = self._owns_policy, False
+        if index is not None:
+            try:
+                index.close()
+            except Exception:
+                log.debug("Failed to close audio session index", exc_info=True)
+        if owned and policy is not None:
+            try:
+                policy.close()
+            except Exception:
+                log.debug("Failed to close audio policy", exc_info=True)
+
+    def describe(self) -> dict[str, Any]:
+        with self._state_lock:
+            return {
+                "gameExecutable": self.game_executable,
+                "seenGame": self._seen_game,
+                "routed": sorted(self._routed),
+                "touched": sorted(self._touched),
+                "targetPacked": self._target_packed,
+                "targetMissing": self._target_missing,
+                "cleaned": self._cleaned,
+            }
+
+
 # -------------------------------------------------------------------- Capture
 @dataclass(frozen=True)
 class CaptureDevice:
@@ -1055,3 +1563,19 @@ def create_audio_factory(config: Any) -> Optional[Callable[[int], VirtualCableAu
         )
 
     return factory
+
+
+def create_host_audio_isolator(config: Any, game: Any) -> Optional[HostAudioIsolator]:
+    """Build the non-game audio isolator for an Apollo-streamed catalog game."""
+    if os.name != "nt" or not bool(getattr(config, "audio_enabled", True)):
+        return None
+    if not bool(getattr(config, "audio_isolate_host", True)):
+        return None
+    executable = getattr(game, "executable", None)
+    if executable is None:
+        return None
+    return HostAudioIsolator(
+        executable,
+        route_device_name=config.audio_playback_device,
+        target_device_name=str(getattr(config, "audio_host_device", "") or ""),
+    )

@@ -1489,7 +1489,16 @@ static NSMutableSet* hostList;
 }
 
 - (void)quitLaunchedApp {
-    [self quitApp:launchedApp];
+    if (!launchedApp) return;
+    // Called after returnToMainFrame, when the PocketWin library overlay is
+    // already presented. The generic quitApp: guard refuses to run while any
+    // view controller is presented, so send the quit request directly instead
+    // of silently skipping it.
+    [self quitApp:launchedApp showLoadingFrame:NO completion:^(BOOL success) {
+        if (!success) {
+            Log(LOG_W, @"Apollo did not accept the quit request for launched app %@", launchedApp.name);
+        }
+    }];
 }
 
 - (void)quitRunningAppAndStart:(TemporaryApp *)app {
@@ -2936,6 +2945,12 @@ static NSMutableSet* hostList;
 #else
     [ControllerUtil handleGameControllerRequiredTipIn:self delay:1];
 #endif
+
+    // Present the PocketWin library only once the navigation transition is
+    // complete. Calling this from viewWillAppear (while popping back from the
+    // stream view) makes UIKit refuse the presentation and leaves the user
+    // stuck on VoidLink's own UI.
+    [[PocketWinVoidLink shared] pocketWinMainFrameDidAppear];
 }
 
 - (void)viewWillDisappear:(BOOL)animated{
@@ -2994,7 +3009,6 @@ static NSMutableSet* hostList;
     else if (@available(iOS 13.0, *)) [ControllerNavigator setUINavigationDelegate:self];
     
     [self updateTheme];
-    [[PocketWinVoidLink shared] pocketWinMainFrameDidAppear];
 }
 
 - (void)viewDidDisappear:(BOOL)animated

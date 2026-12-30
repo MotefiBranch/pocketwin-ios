@@ -98,9 +98,16 @@ def make_game(tmp_path, game_id, title="Game", exe="game.exe", folder="Folder"):
     )
 
 
-def make_sync(tmp_path, fake):
+def make_sync(tmp_path, fake, audio_isolator_factory=None):
     config = make_config(tmp_path)
-    return ApolloCatalogSync(config, client_factory=lambda: fake), config
+    return (
+        ApolloCatalogSync(
+            config,
+            client_factory=lambda: fake,
+            audio_isolator_factory=audio_isolator_factory,
+        ),
+        config,
+    )
 
 
 def test_sync_adds_updates_and_deletes_only_managed_apps(tmp_path):
@@ -271,6 +278,45 @@ def test_prepare_stream_registers_game_and_returns_client_target(tmp_path):
 
     # Launching never closes/apollo-stops anything.
     assert fake.deletes == []
+
+
+def test_prepare_stream_switches_host_audio_isolation_to_the_launched_game(tmp_path):
+    fake = FakeApollo()
+    started = []
+
+    class FakeIsolator:
+        def __init__(self, game):
+            self.game = game
+            self.started = False
+            self.stopped = False
+
+        def start(self):
+            self.started = True
+            started.append(self)
+
+        def stop(self):
+            self.stopped = True
+
+        def describe(self):
+            return {"game": self.game.id, "started": self.started, "stopped": self.stopped}
+
+    def factory(game):
+        return FakeIsolator(game)
+
+    sync, _ = make_sync(tmp_path, fake, audio_isolator_factory=factory)
+    first = make_game(tmp_path, "game-a", "Alpha", exe="Alpha.exe", folder="Alpha")
+    second = make_game(tmp_path, "game-b", "Beta", exe="Beta.exe", folder="Beta")
+
+    sync.prepare_stream(first)
+    assert len(started) == 1 and started[0].started is True
+    assert sync.audio_isolation_status()["game"] == "game-a"
+
+    sync.prepare_stream(second)
+    assert started[0].stopped is True
+    assert started[1].started is True and started[1].game.id == "game-b"
+
+    sync.shutdown()
+    assert started[1].stopped is True
 
 
 def test_approve_pairing_submits_pin_and_grants_launch_and_input_permissions(tmp_path):

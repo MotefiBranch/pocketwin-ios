@@ -586,3 +586,98 @@ def test_audio_factory_respects_config_flag():
     else:
         config.audio_enabled = True
         assert create_audio_factory(config) is None
+
+
+def make_host_isolator(policy, registry, *, game_pids, session_pids, exes, **overrides):
+    render = overrides.pop(
+        "render",
+        lambda name: "CABLE-ID" if "cable" in name.lower() else "PHYS-ID",
+    )
+    kwargs = dict(
+        route_device_name="CABLE-B Input",
+        policy=policy,
+        registry=registry,
+        game_pids=lambda exe: list(game_pids()),
+        session_pids=lambda: set(session_pids()),
+        exe_lookup=lambda pid: exes.get(pid),
+        render_lookup=render,
+        default_ids=lambda: {0: "CABLE-ID"},
+        physical_lookup=lambda name, exclude: "PHYS-ID",
+        pid_alive=overrides.pop("pid_alive", lambda pid: True),
+        poll_interval=0.005,
+        reassert_interval=10.0,
+        launch_grace_seconds=100.0,
+    )
+    kwargs.update(overrides)
+    return audio.HostAudioIsolator(r"C:\Games\Game\game.exe", **kwargs)
+
+
+def test_host_isolation_moves_other_apps_to_physical_output_and_restores():
+    policy = FakePolicy()
+    registry = FakeRegistry()
+    game_pids = lambda: [1001]
+    session_pids = lambda: {1001, 1002, 2001, 2002}
+    exes = {
+        1001: r"C:\Games\Game\game.exe",
+        1002: r"C:\Games\Game\game.exe",
+        2001: r"C:\Apps\zen.exe",
+        2002: r"C:\Apps\discord.exe",
+    }
+    isolator = make_host_isolator(
+        policy, registry, game_pids=game_pids, session_pids=session_pids, exes=exes
+    )
+    isolator.start()
+    assert wait_until(lambda: {2001, 2002} <= isolator._routed)
+
+    # Game PIDs (tree or same executable) are never rerouted.
+    assert not any(pid in (1001, 1002) for pid, _role, _packed in policy.calls)
+    target = packed_device_id("PHYS-ID")
+    for pid in (2001, 2002):
+        routed = [(role, packed) for p, role, packed in policy.calls if p == pid]
+        assert [role for role, _ in routed] == list(ALL_ROLES)
+        assert all(packed == target for _, packed in routed)
+    assert sorted(registry.snapshot_calls) == [r"C:\Apps\discord.exe", r"C:\Apps\zen.exe"]
+
+    isolator.stop()
+    for pid in (2001, 2002):
+        cleared = [(role, packed) for p, role, packed in policy.calls if p == pid and packed is None]
+        assert [role for role, _ in cleared] == list(ALL_ROLES)
+    assert registry.restore_calls
+    assert isolator._routed == set()
+
+
+def test_host_isolation_clears_route_when_non_game_session_ends():
+    policy = FakePolicy()
+    registry = FakeRegistry()
+    state = {"sessions": {2001}, "alive": True}
+    isolator = make_host_isolator(
+        policy,
+        registry,
+        game_pids=lambda: [1001],
+        session_pids=lambda: set(state["sessions"]),
+        exes={2001: r"C:\Apps\zen.exe"},
+        pid_alive=lambda pid: state["alive"],
+        default_ids=lambda: {0: "PHYS-ID"},  # target_device_name is not set: ignore cable default
+    )
+    isolator.start()
+    assert wait_until(lambda: 2001 in isolator._routed)
+
+    state["sessions"] = set()
+    state["alive"] = False
+    assert wait_until(lambda: 2001 not in isolator._routed)
+    assert any(pid == 2001 and packed is None for pid, _role, packed in policy.calls)
+    isolator.stop()
+
+
+def test_host_isolation_skips_when_disabled_or_non_windows(monkeypatch):
+    game = types.SimpleNamespace(executable=r"C:\Games\Game\game.exe")
+    config = types.SimpleNamespace(
+        audio_enabled=True,
+        audio_isolate_host=False,
+        audio_playback_device="CABLE-B Input",
+        audio_host_device="",
+    )
+    assert audio.create_host_audio_isolator(config, game) is None
+    if os.name != "nt":
+        config.audio_isolate_host = True
+        assert audio.create_host_audio_isolator(config, game) is None

@@ -140,6 +140,39 @@ Apollo-related settings in `bridge.json`:
 Environment overrides: `POCKETWIN_APOLLO_URL`, `POCKETWIN_APOLLO_USERNAME`,
 `POCKETWIN_APOLLO_PASSWORD`, `POCKETWIN_APOLLO_PUBLIC_HOST`.
 
+### Apollo audio isolation (game-only sound on the phone)
+
+Apollo streams loopback audio from the endpoint it switches to for a session.
+Set these keys in Apollo's `sunshine.conf` (or via **Configuration > Audio**
+in Apollo's web UI):
+
+| Apollo key | Value |
+| --- | --- |
+| `audio_sink` | the `CABLE-B Input` render endpoint (device ID or exact friendly name) |
+| `virtual_sink` | the same `CABLE-B Input` endpoint |
+| `keep_sink_default` | `disabled` |
+| `auto_capture_sink` | `disabled` |
+
+For the PC used with `G:\XLibrary`, `audio_sink`/`virtual_sink` are set to
+`{0.0.0.00000000}.{ec861c09-cecd-4fa9-ac83-1de7e8db593f}` (CABLE-B Input).
+Apollo switches the system default to this cable only while a stream is
+active and restores the previous default when the stream stops.
+
+While a game is being launched, the bridge's **host audio isolator**
+(`audioIsolateHost`, default `true`) pins every *other* Windows process that
+starts playing audio to the physical playback device (`audioHostDevice`;
+empty means "the device that was default before Apollo switched"). Only the
+launched game's process tree plays into `CABLE-B Input`, so other PC apps
+(Zen, Steam, notifications, etc.) stay on the PC speakers/headphones while the
+phone hears only the game. All routes are cleared and the previous per-app
+routes restored when the game exits or the bridge stops. `audioHostDevice`
+can be set to a device friendly-name substring or endpoint ID to force a
+specific physical output.
+
+Relevant raw audio settings (defaults shown): `audioCaptureDevice`
+(`CABLE-B Output`), `audioPlaybackDevice` (`CABLE-B Input`), `audioEnabled`
+(`true`), `audioIsolateHost` (`true`), `audioHostDevice` (`""`).
+
 ## 2. F95 sign-in (stays on the PC)
 
 LewdCorner works with **no credentials**. F95 usually needs a session; until

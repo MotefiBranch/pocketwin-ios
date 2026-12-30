@@ -45,6 +45,8 @@ class BridgeConfig:
     hide_game_on_pc: bool = True
     audio_capture_device: str = "CABLE-B Output"
     audio_playback_device: str = "CABLE-B Input"
+    audio_isolate_host: bool = True
+    audio_host_device: str = ""
     audio_allow_default_swap: bool = False
     audio_jitter_chunks: int = 8
     audio_fallback_grace_seconds: float = 2.0
@@ -140,6 +142,8 @@ class BridgeConfig:
             "hideGameOnPc": "hide_game_on_pc",
             "audioCaptureDevice": "audio_capture_device",
             "audioPlaybackDevice": "audio_playback_device",
+            "audioIsolateHost": "audio_isolate_host",
+            "audioHostDevice": "audio_host_device",
             "audioAllowDefaultSwap": "audio_allow_default_swap",
             "audioJitterChunks": "audio_jitter_chunks",
             "audioFallbackGraceSeconds": "audio_fallback_grace_seconds",

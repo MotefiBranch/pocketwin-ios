@@ -18,7 +18,7 @@ from typing import Optional
 from . import SERVICE_NAME, __version__
 from .api import BridgeApp, create_server
 from .apollo import ApolloCatalogSync, ApolloClient, ApolloError
-from .audio import create_audio_factory
+from .audio import create_audio_factory, create_host_audio_isolator
 from .catalog import GameCatalog
 from .config import BridgeConfig, load_config
 from .f95_session import (
@@ -184,7 +184,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
         config.api_port = args.api_port
 
     stack = build_stack(config)
-    apollo = ApolloCatalogSync(config)
+    apollo = ApolloCatalogSync(
+        config,
+        audio_isolator_factory=lambda game: create_host_audio_isolator(config, game),
+    )
     if apollo.available():
         # Do not hold up bridge startup on Apollo: reconcile in the background
         # and let the sync endpoint / first launch retry if Apollo is busy.
@@ -252,6 +255,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     finally:
         if stream_server is not None:
             stream_server.stop()
+        apollo.shutdown()
         stack.sessions.shutdown()
         server.stop()
         stack.metadata.shutdown()
