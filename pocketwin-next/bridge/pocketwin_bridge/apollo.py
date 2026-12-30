@@ -87,6 +87,10 @@ def _app_payload(game: CatalogGame) -> dict[str, Any]:
         # Create/use Apollo's SudoVDA virtual display for every PocketWin game
         # so streams never capture or spawn on the PC's physical monitors.
         "virtual-display": True,
+        # When the phone disconnects, Apollo must terminate the game instead of
+        # leaving it paused on the invisible virtual display (which would keep
+        # the virtual display primary and trap the PC mouse on it).
+        "terminate-on-pause": True,
     }
 
 
