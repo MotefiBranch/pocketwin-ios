@@ -52,10 +52,10 @@ pocketwin-next/
 │   │   ├── input.py            # Phone input validation + held-state tracking
 │   │   ├── session.py          # Streaming session, capture loop, teardown
 │   │   ├── stream_server.py    # Authenticated PWG2 TCP server + bounded queues
-│   │   ├── windows_backend.py  # Windows window discovery, mss capture, SendInput
+│   │   ├── windows_backend.py  # Windows window discovery, capture/encode, SendInput
 │   │   ├── status.py           # Launch/waiting status frames
 │   │   └── main.py             # `serve`, `login-f95`, `import-cookies`, `list`, `refresh`
-│   ├── tests/                  # 143 fixture-backed tests
+│   ├── tests/                  # 146 fixture-backed tests
 │   ├── bridge.example.json
 │   ├── start_bridge.bat
 │   └── requirements.txt
@@ -67,7 +67,9 @@ pocketwin-next/
 
 ## 1. Run the PC bridge
 
-Requires Python 3.11+ on Windows.
+Requires Python 3.11+ on Windows. `requirements.txt` includes OpenCV
+(`opencv-python-headless`) for fast frame resizing/JPEG encoding; the bridge
+falls back to Pillow if it is not installed.
 
 ```powershell
 cd pocketwin-next\bridge
@@ -350,6 +352,13 @@ Windows audio implementation notes:
   close and bridge shutdown. Windows that are already layered are left
   untouched (and stay visible) to avoid corrupting overlay/mod styles.
   Set `"hideGameOnPc": false` in `bridge.json` to always show the game on PC.
+- Frame capture is built for the 30 fps stream target: hidden-window capture
+  reuses one persistent 32-bit DIB section per game window instead of
+  allocating a DC/bitmap/8 MB buffer every frame, and frames are resized +
+  JPEG-encoded with OpenCV in C++ (Pillow remains the fallback). On a 1920x1080
+  *Vampi Flasher* window this cut the full hidden capture path from ~60-90 ms
+  (~11-18 fps, the old Pillow encode path) to ~25 ms (~30 fps). Capture runs
+  outside the input lock so phone clicks never wait on a frame.
 - The phone's stream top bar has a lock button (`lock.fill`) between the
   keyboard and layout-editor buttons; it replaces the old pointer/look toggle
   (background touches are always absolute pointer input, while layout

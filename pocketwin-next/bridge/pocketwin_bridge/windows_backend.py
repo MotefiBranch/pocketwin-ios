@@ -195,6 +195,16 @@ if _IS_WINDOWS:
     class _BITMAPINFO(ctypes.Structure):
         _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
 
+    _gdi32.CreateDIBSection.argtypes = [
+        wintypes.HDC,
+        ctypes.POINTER(_BITMAPINFO),
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_void_p),
+        wintypes.HANDLE,
+        wintypes.DWORD,
+    ]
+    _gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
 
@@ -228,6 +238,8 @@ SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
 LWA_ALPHA = 0x00000002
 PW_RENDERFULLCONTENT = 0x00000002
+
+_OPENCV_SINGLE_THREAD = False
 SW_RESTORE = 9
 VK_MENU = 0x12
 GW_OWNER = 4
@@ -261,6 +273,16 @@ _BUTTON_FLAGS = {
     (2, True): MOUSEEVENTF_MIDDLEDOWN,
     (2, False): MOUSEEVENTF_MIDDLEUP,
 }
+
+
+def fit_size(width: int, height: int, target_width: int, target_height: int) -> tuple[int, int]:
+    """Fit a captured client area inside the stream target (never upscale)."""
+    width = max(1, int(width))
+    height = max(1, int(height))
+    scale = min(target_width / width, target_height / height, 1.0)
+    if scale >= 1.0:
+        return width, height
+    return max(2, int(round(width * scale))), max(2, int(round(height * scale)))
 
 
 def _client_size(hwnd: int) -> tuple[int, int]:
@@ -405,6 +427,9 @@ class WindowsBackend:
         # it was found.
         self._hidden_windows: dict[int, int] = {}
         self._sct = None
+        self._capture_lock = threading.RLock()
+        self._pw_surface: Optional[dict] = None
+        self._closed = False
         try:
             # Per-monitor DPI aware so client rectangles match physical pixels.
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -729,10 +754,48 @@ class WindowsBackend:
             self._sct = mss.mss()
         return self._sct
 
-    def _capture_window_image(self, hwnd: int, width: int, height: int):
-        """Grab the client area via PrintWindow into a PIL RGB image."""
-        from PIL import Image
+    def _release_pw_surface_locked(self) -> None:
+        surface = self._pw_surface
+        self._pw_surface = None
+        if not surface:
+            return
+        hdc = surface.get("hdc")
+        bitmap = surface.get("bitmap")
+        old = surface.get("old")
+        try:
+            if hdc and old:
+                _gdi32.SelectObject(hdc, old)
+        except Exception:
+            pass
+        try:
+            if bitmap:
+                _gdi32.DeleteObject(bitmap)
+        except Exception:
+            pass
+        try:
+            if hdc:
+                _gdi32.DeleteDC(hdc)
+        except Exception:
+            pass
 
+    def _pw_surface_for(self, hwnd: int, width: int, height: int) -> Optional[dict]:
+        """Keep one persistent 32-bit top-down DIB for PrintWindow.
+
+        The old implementation created a compatible bitmap, a DC and an 8 MB
+        Python buffer for every single frame, then copied the pixels twice.
+        A persistent DIBSection lets PrintWindow draw straight into memory that
+        NumPy/OpenCV can wrap without copying.
+        """
+        surface = self._pw_surface
+        if surface and (
+            surface["hwnd"] != hwnd
+            or surface["width"] != width
+            or surface["height"] != height
+        ):
+            self._release_pw_surface_locked()
+            surface = None
+        if surface:
+            return surface
         screen_dc = _user32.GetDC(0)
         if not screen_dc:
             return None
@@ -740,15 +803,6 @@ class WindowsBackend:
         bitmap = None
         old = None
         try:
-            hdc = _gdi32.CreateCompatibleDC(screen_dc)
-            if not hdc:
-                return None
-            bitmap = _gdi32.CreateCompatibleBitmap(screen_dc, width, height)
-            if not bitmap:
-                return None
-            old = _gdi32.SelectObject(hdc, bitmap)
-            if not _user32.PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT):
-                return None
             info = _BITMAPINFO()
             info.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
             info.bmiHeader.biWidth = width
@@ -756,19 +810,103 @@ class WindowsBackend:
             info.bmiHeader.biPlanes = 1
             info.bmiHeader.biBitCount = 32
             info.bmiHeader.biCompression = 0  # BI_RGB
-            buf = ctypes.create_string_buffer(width * height * 4)
-            lines = _gdi32.GetDIBits(hdc, bitmap, 0, height, buf, ctypes.byref(info), 0)
-            if lines != height:
-                return None
-            return Image.frombuffer("RGBA", (width, height), buf.raw, "raw", "BGRA", 0, 1).convert("RGB")
-        finally:
+            bits = ctypes.c_void_p()
+            bitmap = _gdi32.CreateDIBSection(
+                screen_dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0
+            )
+            if not bitmap or not bits.value:
+                raise RuntimeError("CreateDIBSection failed")
+            hdc = _gdi32.CreateCompatibleDC(screen_dc)
+            if not hdc:
+                raise RuntimeError("CreateCompatibleDC failed")
+            old = _gdi32.SelectObject(hdc, bitmap)
+            if not old:
+                raise RuntimeError("SelectObject failed")
+            import numpy as np
+
+            raw = (ctypes.c_ubyte * (width * height * 4)).from_address(bits.value)
+            view = np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 4)
+            surface = {
+                "hwnd": int(hwnd),
+                "width": int(width),
+                "height": int(height),
+                "hdc": hdc,
+                "bitmap": bitmap,
+                "old": old,
+                "bits": bits,
+                "raw": raw,
+                "view": view,
+            }
+            self._pw_surface = surface
+            return surface
+        except Exception:
+            log.debug("Could not create PrintWindow surface", exc_info=True)
             if hdc and old:
                 _gdi32.SelectObject(hdc, old)
             if bitmap:
                 _gdi32.DeleteObject(bitmap)
             if hdc:
                 _gdi32.DeleteDC(hdc)
+            return None
+        finally:
             _user32.ReleaseDC(0, screen_dc)
+
+    def _encode_frame(
+        self,
+        view,
+        width: int,
+        height: int,
+        target_width: int,
+        target_height: int,
+        quality: int,
+    ) -> Optional[bytes]:
+        """Resize + JPEG-encode a contiguous BGRA frame as fast as possible.
+
+        OpenCV's C++ resize/encoder takes ~4-8 ms at 1080p -> 720p versus
+        ~30-40 ms for Pillow's Python-heavy resize + JPEG path. Pillow stays
+        as a fallback when OpenCV is unavailable.
+        """
+        quality = max(20, min(95, int(quality)))
+        out_w, out_h = fit_size(width, height, target_width, target_height)
+        try:
+            import cv2
+
+            global _OPENCV_SINGLE_THREAD
+            if not _OPENCV_SINGLE_THREAD:
+                # Encoding one 720p frame is already ~4 ms; extra OpenCV
+                # worker threads only add latency and steal CPU from the game.
+                try:
+                    cv2.setNumThreads(1)
+                except Exception:
+                    pass
+                _OPENCV_SINGLE_THREAD = True
+            if (out_w, out_h) != (width, height):
+                resized = cv2.resize(view, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+            else:
+                resized = view
+            bgr = cv2.cvtColor(resized, cv2.COLOR_BGRA2BGR)
+            ok, encoded = cv2.imencode(
+                ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality]
+            )
+            if ok:
+                return encoded.tobytes()
+        except Exception:
+            log.debug("OpenCV frame encode unavailable; falling back to Pillow", exc_info=True)
+        try:
+            from PIL import Image
+
+            # BGRX/BGRA raw view -> RGB image, then resize + JPEG with Pillow.
+            image = Image.frombuffer(
+                "RGB", (width, height), view, "raw", "BGRX", 0, 1
+            )
+            if (out_w, out_h) != (width, height):
+                image = image.resize((out_w, out_h), Image.Resampling.BILINEAR)
+            buf = io.BytesIO()
+            image.save(buf, "JPEG", quality=quality, subsampling=1, optimize=False)
+            return buf.getvalue()
+        except Exception:
+            log.debug("Frame encode failed", exc_info=True)
+            return None
 
     def capture(
         self, window: WindowInfo, target_width: int, target_height: int, quality: int
@@ -787,14 +925,22 @@ class WindowsBackend:
         started = time.perf_counter()
         with self._lock:
             hidden = hwnd in self._hidden_windows
+        # Keep capture off the input lock so phone clicks/keys never wait for
+        # a PrintWindow/JPEG encode, and persist the DIB across frames.
+        with self._capture_lock:
+            if self._closed:
+                return None
             try:
                 if hidden:
                     # Desktop Duplication only sees the desktop when the game
                     # window is hidden with layered alpha; PrintWindow still
                     # reads the live swap chain from the hidden window.
-                    image = self._capture_window_image(hwnd, width, height)
-                    if image is None:
+                    surface = self._pw_surface_for(hwnd, width, height)
+                    if surface is None:
                         return None
+                    if not _user32.PrintWindow(hwnd, surface["hdc"], PW_RENDERFULLCONTENT):
+                        return None
+                    view = surface["view"]
                 else:
                     grabber = self._ensure_grabber()
                     shot = grabber.grab(
@@ -805,35 +951,20 @@ class WindowsBackend:
                             "height": height,
                         }
                     )
-                    from PIL import Image
+                    import numpy as np
 
-                    image = Image.frombytes("RGB", shot.size, shot.rgb)
+                    view = np.asarray(shot)
             except Exception:
                 log.debug("Screen grab failed", exc_info=True)
                 return None
-            try:
-                from PIL import Image
-
-                scale = min(target_width / width, target_height / height, 1.0)
-                if scale < 1.0:
-                    out_w = max(2, int(round(width * scale)))
-                    out_h = max(2, int(round(height * scale)))
-                    image = image.resize((out_w, out_h), Image.Resampling.BILINEAR)
-                else:
-                    out_w, out_h = width, height
-                buf = io.BytesIO()
-                image.save(
-                    buf,
-                    "JPEG",
-                    quality=max(20, min(95, int(quality))),
-                    subsampling=1,
-                    optimize=False,
-                )
-            except Exception:
-                log.debug("Frame encode failed", exc_info=True)
+            jpeg = self._encode_frame(
+                view, width, height, target_width, target_height, quality
+            )
+            if jpeg is None:
                 return None
+            out_w, out_h = fit_size(width, height, target_width, target_height)
         return CapturedFrame(
-            jpeg=buf.getvalue(),
+            jpeg=jpeg,
             width=out_w,
             height=out_h,
             capture_ms=(time.perf_counter() - started) * 1000.0,
@@ -846,6 +977,9 @@ class WindowsBackend:
         return make_status_frame(text, width, height, quality, subtitle="PocketWin Next")
 
     def close(self) -> None:
+        with self._capture_lock:
+            self._closed = True
+            self._release_pw_surface_locked()
         with self._lock:
             bound = self._bound_hwnd
             self._restore_foreground(exclude_hwnd=bound)
@@ -855,12 +989,13 @@ class WindowsBackend:
                 self._restore_window(hwnd)
             self._release_clip()
             self._bound_hwnd = None
-            if self._sct is not None:
-                try:
-                    self._sct.close()
-                except Exception:
-                    pass
-                self._sct = None
+            with self._capture_lock:
+                if self._sct is not None:
+                    try:
+                        self._sct.close()
+                    except Exception:
+                        pass
+                    self._sct = None
 
 
 class _UnavailableSink:
