@@ -430,3 +430,101 @@ def test_stop_endpoint_uses_explicit_command_when_no_catalog_process(api_env):
         f"{env.base}/games/g_missing/stop", headers=headers(env), json={}, timeout=5
     )
     assert response.status_code == 404
+
+def _wire_fake_apollo(env):
+    from pocketwin_bridge.apollo import ApolloCatalogSync
+    from test_apollo import FakeApollo
+
+    fake = FakeApollo()
+    env.app.apollo = ApolloCatalogSync(env.app.config, client_factory=lambda: fake)
+    return fake
+
+
+def test_apollo_stream_connect_returns_host_and_app_metadata(api_env):
+    env = api_env
+    fake = _wire_fake_apollo(env)
+    games = requests.get(f"{env.base}/catalog", headers=headers(env), timeout=5).json()["games"]
+    game = games[0]
+
+    response = requests.post(
+        f"{env.base}/games/{game['id']}/stream/connect",
+        headers=headers(env),
+        timeout=5,
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["game_id"] == game["id"]
+    assert data["title"] == game["title"]
+    assert data["app_name"] == game["title"]
+    assert data["host"] == "127.0.0.1"
+    assert data["http_port"] == env.app.config.apollo_http_port
+    assert data["https_port"] == env.app.config.apollo_https_port
+    assert data["already_running"] is False
+    assert data["app_uuid"] in fake.apps
+    # The game is mirrored into Apollo, but the running app is not closed.
+    assert fake.deletes == []
+
+    status = requests.get(f"{env.base}/apollo/status", headers=headers(env), timeout=5)
+    assert status.status_code == 200
+    assert status.json()["managed_apps"] >= 1
+
+
+def test_apollo_pair_endpoint_submits_pin_without_returning_secrets(api_env):
+    env = api_env
+    fake = _wire_fake_apollo(env)
+    fake.clients.append({"uuid": "c1", "name": "PocketWin", "perm": 0x03000000})
+
+    response = requests.post(
+        f"{env.base}/apollo/pair",
+        headers=headers(env),
+        json={"pin": "4321"},
+        timeout=5,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] is True
+    assert fake.pins == ["4321"]
+    assert fake.updates and fake.updates[0][1] & 0x04000000
+
+    bad = requests.post(
+        f"{env.base}/apollo/pair", headers=headers(env), json={"pin": "nope"}, timeout=5
+    )
+    assert bad.status_code == 502
+
+
+def test_apollo_stream_connect_reports_missing_configuration(api_env):
+    env = api_env
+    # The default fixture has no Apollo sync wired; endpoint should say so.
+    response = requests.post(
+        f"{env.base}/games/whatever/stream/connect", headers=headers(env), timeout=5
+    )
+    assert response.status_code in (404, 503)
+
+
+def test_apollo_pair_endpoint_can_skip_waiting_for_client(api_env):
+    env = api_env
+    fake = _wire_fake_apollo(env)
+    fake.auto_add_client = False
+    response = requests.post(
+        f"{env.base}/apollo/pair",
+        headers=headers(env),
+        json={"pin": "4321", "wait": False},
+        timeout=5,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] is True
+    assert body["pending"] is True
+    assert fake.pins == ["4321"]
+    assert fake.updates == []
+
+    fake.clients.append({"uuid": "client-new", "name": "PocketWin", "perm": 0x03000000})
+    grant = requests.post(
+        f"{env.base}/apollo/pair",
+        headers=headers(env),
+        json={"grant": True},
+        timeout=5,
+    )
+    assert grant.status_code == 200
+    assert grant.json()["client_permissions_granted"] is True
+    assert fake.updates[-1][0] == "client-new"

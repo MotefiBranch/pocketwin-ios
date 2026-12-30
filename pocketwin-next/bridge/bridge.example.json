@@ -18,5 +18,11 @@
   "audioAllowDefaultSwap": false,
   "audioJitterChunks": 8,
   "audioFallbackGraceSeconds": 2.0,
-  "catalogRefreshMinSeconds": 0.0
+  "catalogRefreshMinSeconds": 0.0,
+  "apolloEnabled": true,
+  "apolloUrl": "https://127.0.0.1:47990",
+  "apolloUsername": "",
+  "apolloHttpPort": 47989,
+  "apolloHttpsPort": 47984,
+  "apolloPublicHost": ""
 }

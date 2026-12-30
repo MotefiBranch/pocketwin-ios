@@ -1,0 +1,35 @@
+PocketWin Next — Third-party notices
+=====================================
+
+VoidLink (GPL-3.0)
+------------------
+The iOS client under `pocketwin-next/voidlink/` is a modified fork of VoidLink
+(previously a fork of moonlight-iOS). VoidLink's original license and notices
+are preserved in `pocketwin-next/voidlink/LICENSE.txt` and
+`pocketwin-next/voidlink/README.md`. The GNU General Public License v3.0 text
+is included in `LICENSE` and `pocketwin-next/LICENSE`.
+
+Upstream project reference:
+  https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm
+
+Corresponding source for this fork is available in this repository under
+`pocketwin-next/voidlink/`, with PocketWin-specific sources in
+`pocketwin-next/voidlink/VoidLink/PocketWin/`, the launch/pairing hooks in
+`MainFrameViewController.m` / `PairManager.m`, and the bridge in
+`pocketwin-next/bridge/`.
+
+Summary of modifications to VoidLink in this fork:
+  * Added the PocketWin SwiftUI setup, library, game detail, match editor,
+    image viewer and root views under `VoidLink/PocketWin/`.
+  * Added a full-screen PocketWin library overlay and library-driven stream
+    launch flow in `MainFrameViewController`.
+  * Added an optional `PairManager` hook so PocketWin launches can have the
+    bridge submit VoidLink's generated pairing PIN to Apollo's local admin API
+    without showing the manual PIN dialog.
+  * Raised the iOS deployment target to 16.0 for the PocketWin SwiftUI code.
+  * Disabled VoidLink's first-run about popup in PocketWin mode.
+
+Apollo and Sunshine are separate upstream projects; PocketWin does not bundle
+them and is not endorsed by their authors. Other bundled third-party components
+under `pocketwin-next/voidlink/` (for example moonlight-common, FFmpeg, SDL2,
+opus, ImGui, OpenSSL and Swift packages) retain their own licenses and notices.

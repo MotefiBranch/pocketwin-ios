@@ -50,9 +50,29 @@ class BridgeConfig:
     audio_fallback_grace_seconds: float = 2.0
     catalog_refresh_min_seconds: float = 0.0
 
+    # Apollo (Sunshine-compatible) streaming host. VoidLink's in-game UI is
+    # the iOS client; the bridge owns the catalog, syncs its games into
+    # Apollo, and auto-approves VoidLink's pairing PIN through Apollo's local
+    # web API. Credentials live in the DPAPI vault, not in this file.
+    apollo_enabled: bool = True
+    apollo_url: str = "https://127.0.0.1:47990"
+    apollo_username: str = ""
+    apollo_http_port: int = 47989
+    apollo_https_port: int = 47984
+    apollo_public_host: str = ""
+    apollo_timeout_seconds: float = 8.0
+
     @property
     def token_path(self) -> Path:
         return self.data_dir / "pairing_token.txt"
+
+    @property
+    def apollo_credentials_path(self) -> Path:
+        return self.data_dir / "apollo_credentials.bin"
+
+    @property
+    def apollo_sync_path(self) -> Path:
+        return self.data_dir / "apollo_sync.json"
 
     @property
     def catalog_state_path(self) -> Path:
@@ -124,6 +144,12 @@ class BridgeConfig:
             "audioJitterChunks": "audio_jitter_chunks",
             "audioFallbackGraceSeconds": "audio_fallback_grace_seconds",
             "catalogRefreshMinSeconds": "catalog_refresh_min_seconds",
+            "apolloEnabled": "apollo_enabled",
+            "apolloUrl": "apollo_url",
+            "apolloUsername": "apollo_username",
+            "apolloHttpPort": "apollo_http_port",
+            "apolloHttpsPort": "apollo_https_port",
+            "apolloPublicHost": "apollo_public_host",
         }
         for json_key, attr in key_map.items():
             if json_key in raw:
@@ -137,6 +163,9 @@ class BridgeConfig:
             "POCKETWIN_DATA_DIR": "data_dir",
             "POCKETWIN_F95_BASE_URL": "f95_base_url",
             "POCKETWIN_LEWDCORNER_BASE_URL": "lewdcorner_base_url",
+            "POCKETWIN_APOLLO_URL": "apollo_url",
+            "POCKETWIN_APOLLO_USERNAME": "apollo_username",
+            "POCKETWIN_APOLLO_PUBLIC_HOST": "apollo_public_host",
         }
         for env_key, attr in env_map.items():
             value = os.environ.get(env_key)

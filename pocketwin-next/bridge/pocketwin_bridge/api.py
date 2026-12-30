@@ -17,6 +17,7 @@ from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import SERVICE_NAME, __version__
+from .apollo import ApolloCatalogSync, ApolloError, ApolloNotConfigured
 from .catalog import CatalogError, GameCatalog
 from .images import ImageError, ImageService
 from .metadata_service import MetadataService
@@ -24,7 +25,7 @@ from .metadata_service import MetadataService
 log = logging.getLogger("pocketwin.api")
 
 _MAX_BODY = 64 * 1024
-_GAME_PATH = re.compile(r"^/api/v1/games/([A-Za-z0-9_\-]+)(?:/(metadata|refresh|match|launch|stop))?/?$")
+_GAME_PATH = re.compile(r"^/api/v1/games/([A-Za-z0-9_\-]+)(?:/(metadata|refresh|match|launch|stop|stream/connect))?/?$")
 _IMAGE_PATH = re.compile(r"^/api/v1/images/([0-9a-f]{24})/?$")
 
 
@@ -38,6 +39,7 @@ class BridgeApp:
         images: ImageService,
         pairing_token: str,
         sessions: Any = None,
+        apollo: Optional[ApolloCatalogSync] = None,
     ) -> None:
         self.config = config
         self.catalog = catalog
@@ -45,6 +47,13 @@ class BridgeApp:
         self.images = images
         self.pairing_token = pairing_token
         self.sessions = sessions
+        self.apollo = apollo
+
+    def sync_apollo(self, force: bool = False) -> Optional[dict]:
+        """Mirror the current catalog into Apollo, if Apollo is wired up."""
+        if self.apollo is None:
+            return None
+        return self.apollo.sync_if_due(self.catalog.list_games(), force=force)
 
     @property
     def stream_port(self) -> int:
@@ -220,12 +229,61 @@ class ApiHandler(BaseHTTPRequestHandler):
                 app.catalog.refresh_if_stale(
                     getattr(app.config, "catalog_refresh_min_seconds", 0.0)
                 )
+                app.sync_apollo()
                 self._send_json(200, {"games": [g.to_public() for g in app.catalog.list_games(q)]})
                 return
 
             if path in {"/api/v1/catalog/refresh", "/api/v1/catalog/refresh/"} and method == "POST":
                 games = app.catalog.refresh()
+                app.sync_apollo(force=True)
                 self._send_json(200, {"games": [g.to_public() for g in games]})
+                return
+
+            if path in {"/api/v1/apollo/status", "/api/v1/apollo/status/"} and method == "GET":
+                if app.apollo is None:
+                    self._send_error(503, "apollo_disabled", "Apollo integration is not enabled.")
+                    return
+                self._send_json(200, app.apollo.status())
+                return
+
+            if path in {"/api/v1/apollo/sync", "/api/v1/apollo/sync/"} and method == "POST":
+                if app.apollo is None:
+                    self._send_error(503, "apollo_disabled", "Apollo integration is not enabled.")
+                    return
+                app.catalog.refresh_if_stale(
+                    getattr(app.config, "catalog_refresh_min_seconds", 0.0)
+                )
+                summary = app.apollo.reconcile(app.catalog.list_games())
+                self._send_json(200, summary)
+                return
+
+            if path in {"/api/v1/apollo/pair", "/api/v1/apollo/pair/"} and method == "POST":
+                if app.apollo is None:
+                    self._send_error(503, "apollo_disabled", "Apollo integration is not enabled.")
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                try:
+                    if body.get("grant") and not body.get("pin"):
+                        granted = app.apollo.ensure_client_permissions()
+                        result = {
+                            "status": True,
+                            "client_permissions_granted": bool(granted),
+                            "pending": False,
+                        }
+                    else:
+                        result = app.apollo.approve_pairing(
+                            str(body.get("pin") or ""),
+                            wait_for_client=bool(body.get("wait", True)),
+                        )
+                except ApolloNotConfigured as exc:
+                    self._send_error(503, "apollo_not_configured", str(exc))
+                    return
+                except ApolloError as exc:
+                    self._send_error(502, "apollo_error", str(exc))
+                    return
+                self._send_json(200, result)
                 return
 
             image_match = _IMAGE_PATH.match(path)
@@ -297,6 +355,26 @@ class ApiHandler(BaseHTTPRequestHandler):
             described = app.metadata.describe(game)
             described["refreshScheduled"] = scheduled or described.get("refreshing", False)
             self._send_json(200, described)
+            return
+
+        if action == "stream/connect" and method == "POST":
+            if app.apollo is None:
+                self._send_error(503, "apollo_disabled", "Apollo streaming is not enabled on this bridge.")
+                return
+            request_host = ""
+            raw_host = self.headers.get("Host") or ""
+            if raw_host:
+                request_host = urlparse("//" + raw_host).hostname or ""
+            try:
+                target = app.apollo.prepare_stream(game, request_host=request_host)
+                info = target.to_public()
+            except ApolloNotConfigured as exc:
+                self._send_error(503, "apollo_not_configured", str(exc))
+                return
+            except ApolloError as exc:
+                self._send_error(502, "apollo_error", str(exc))
+                return
+            self._send_json(200, info)
             return
 
         if action == "launch" and method == "POST":

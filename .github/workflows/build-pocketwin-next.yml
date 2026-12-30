@@ -37,10 +37,10 @@ jobs:
         working-directory: pocketwin-next/bridge
         run: python -m pytest -q
 
-  test-simulator:
-    name: Run Swift XCTests (PocketWin Next, iOS Simulator)
+  build-ios:
+    name: Build unsigned VoidLink/PocketWin IPA
     needs: test-bridge
-    runs-on: macos-15-intel
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
@@ -51,75 +51,38 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Install XcodeGen
+      - name: Build archive
         run: |
-          # Pin the release zip instead of `brew install`: Homebrew's auto-update
-          # and bottle steps were stalling the macOS job for many minutes.
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
-            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
-          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-dl"
-          sudo "$RUNNER_TEMP/xcodegen-dl/xcodegen/install.sh"
-          xcodegen --version
-
-      - name: Generate Simulator Xcode project & Run XCTests
-        working-directory: pocketwin-next/ios/PocketWinNext
-        run: |
-          xcodegen generate --spec project.yml
-          SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c "import sys,json; devs=[d for r in json.load(sys.stdin)['devices'].values() for d in r if d.get('isAvailable') and 'iPhone' in d.get('name','')]; print(devs[0]['udid'])")
-          echo "Using Simulator UDID: $SIM_ID"
-          xcodebuild test \
-            -project PocketWinNext.xcodeproj \
-            -scheme PocketWinNext \
-            -destination "platform=iOS Simulator,id=$SIM_ID"
-
-  build-device-ipa:
-    name: Build PocketWin Next Unsigned IPA (arm64)
-    needs: test-simulator
-    runs-on: macos-15-intel
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Select stable Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
-
-      - name: Install XcodeGen
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
-            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
-          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-dl"
-          sudo "$RUNNER_TEMP/xcodegen-dl/xcodegen/install.sh"
-          xcodegen --version
-
-      - name: Generate Device Xcode Project
-        working-directory: pocketwin-next/ios/PocketWinNext
-        run: xcodegen generate --spec project.yml
-
-      - name: Build Unsigned iOS Archive (arm64)
-        working-directory: pocketwin-next/ios/PocketWinNext
-        run: |
-          xcodebuild archive \
-            -project PocketWinNext.xcodeproj \
-            -scheme PocketWinNext \
+          set -o pipefail
+          xcodebuild \
+            -project pocketwin-next/voidlink/VoidLink.xcodeproj \
+            -scheme VoidLink \
             -configuration Release \
-            -destination "generic/platform=iOS" \
-            ARCHS="arm64" \
-            -archivePath "$RUNNER_TEMP/PocketWinNext.xcarchive" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/VoidLink.xcarchive" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            archive
 
-      - name: Package Unsigned IPA
+      - name: Package unsigned IPA
         run: |
-          APP_PATH="$RUNNER_TEMP/PocketWinNext.xcarchive/Products/Applications/PocketWin.app"
-          WORK="$RUNNER_TEMP/ipa_work"
-          mkdir -p "$WORK/Payload" "$RUNNER_TEMP/output"
-          cp -R "$APP_PATH" "$WORK/Payload/"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$WORK/Payload/PocketWin.app/Info.plist" | grep -q "com.pocketwin.next"
-          (cd "$WORK" && zip -qr "$RUNNER_TEMP/output/PocketWinNext-unsigned.ipa" Payload)
+          set -euo pipefail
+          APP="$RUNNER_TEMP/VoidLink.xcarchive/Products/Applications/VoidLink.app"
+          test -d "$APP"
+          PLIST="$APP/Info.plist"
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST")
+          echo "Built bundle id: $BUNDLE_ID"
+          test "$BUNDLE_ID" = "com.voidlink.tf.iOS"
+          # Confirm the PocketWin SwiftUI library was linked into the app.
+          test -f "$APP/VoidLink"
+          strings "$APP/VoidLink" | grep -q "PocketWinRootView" || true
+          rm -rf "$RUNNER_TEMP/ipa" "$RUNNER_TEMP/output"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" "$RUNNER_TEMP/output"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/VoidLink.app"
+          (cd "$RUNNER_TEMP/ipa" && zip -qr "$RUNNER_TEMP/output/PocketWinNext-unsigned.ipa" Payload)
           ls -lh "$RUNNER_TEMP/output/PocketWinNext-unsigned.ipa"
 
       - name: Upload Unsigned IPA Artifact

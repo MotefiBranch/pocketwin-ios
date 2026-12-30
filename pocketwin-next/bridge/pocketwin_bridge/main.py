@@ -9,6 +9,7 @@ import logging
 import os
 import socket
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Optional
 
 from . import SERVICE_NAME, __version__
 from .api import BridgeApp, create_server
+from .apollo import ApolloCatalogSync, ApolloClient, ApolloError
 from .audio import create_audio_factory
 from .catalog import GameCatalog
 from .config import BridgeConfig, load_config
@@ -182,6 +184,21 @@ def cmd_serve(args: argparse.Namespace) -> int:
         config.api_port = args.api_port
 
     stack = build_stack(config)
+    apollo = ApolloCatalogSync(config)
+    if apollo.available():
+        # Do not hold up bridge startup on Apollo: reconcile in the background
+        # and let the sync endpoint / first launch retry if Apollo is busy.
+        def _startup_apollo_sync() -> None:
+            try:
+                apollo.reconcile(stack.catalog.list_games())
+            except Exception:
+                log.exception("Startup Apollo catalog sync failed; will retry on the next sync.")
+
+        threading.Thread(
+            target=_startup_apollo_sync,
+            name="apollo-startup-sync",
+            daemon=True,
+        ).start()
     app = BridgeApp(
         config=config,
         catalog=stack.catalog,
@@ -189,6 +206,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         images=stack.images,
         pairing_token=stack.token,
         sessions=stack.sessions,
+        apollo=apollo,
     )
     server = create_server(app)
     server.start_background()
@@ -222,6 +240,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     print("  Enter the LAN address and token in PocketWin > Settings > PC Bridge.")
     print(f"  Library roots: {[str(p) for p in config.library_roots] or '(none configured)'}")
     print(f"  Games found:   {len(stack.catalog.list_games())}")
+    apollo_note = "ready" if apollo.available() else "NOT CONFIGURED (run `configure-apollo`)"
+    print(f"  Apollo:        {apollo_note} at {config.apollo_url}")
     print("  Press Ctrl+C to stop.")
     print(flush=True)
     try:
@@ -353,6 +373,70 @@ def cmd_refresh(args: argparse.Namespace) -> int:
     return 0 if record.get("status") != "error" else 2
 
 
+def cmd_configure_apollo(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    if args.data_dir:
+        config.data_dir = Path(args.data_dir).expanduser()
+    if getattr(args, "apollo_url", None):
+        config.apollo_url = args.apollo_url
+    config.ensure_dirs()
+    username = (
+        args.username
+        or os.environ.get("POCKETWIN_APOLLO_USERNAME")
+        or input("Apollo web admin username: ").strip()
+    )
+    password = os.environ.get("POCKETWIN_APOLLO_PASSWORD") or getpass.getpass(
+        "Apollo web admin password: "
+    )
+    if not username.strip() or not password:
+        print("Apollo username and password are both required.", file=sys.stderr)
+        return 1
+    client = ApolloClient(config.apollo_url, username.strip(), password)
+    try:
+        client.get_apps()
+    except ApolloError as exc:
+        print(f"Could not sign in to Apollo: {exc}", file=sys.stderr)
+        return 1
+    sync = ApolloCatalogSync(config)
+    try:
+        sync.save_credentials(username.strip(), password)
+    except Exception as exc:
+        print(f"Could not store Apollo credentials securely: {exc}", file=sys.stderr)
+        return 1
+    print("Saved Apollo admin credentials with Windows DPAPI protection.")
+    if not args.no_sync:
+        catalog = GameCatalog(config)
+        games = catalog.refresh()
+        summary = sync.reconcile(games)
+        if summary.get("status") == "ok":
+            print(
+                f"Synced {len(games)} game(s) to Apollo: "
+                f"{len(summary['added'])} added, {len(summary['updated'])} updated, "
+                f"{len(summary['deleted'])} deleted."
+            )
+        else:
+            print(f"Apollo sync failed: {summary.get('error')}", file=sys.stderr)
+            return 2
+    return 0
+
+
+def cmd_sync_apollo(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    if args.root:
+        config.library_roots.extend(Path(r).expanduser() for r in args.root)
+    if args.game:
+        config.extra_games.extend(Path(g).expanduser() for g in args.game)
+    if args.data_dir:
+        config.data_dir = Path(args.data_dir).expanduser()
+    config.ensure_dirs()
+    catalog = GameCatalog(config)
+    games = catalog.refresh()
+    sync = ApolloCatalogSync(config)
+    summary = sync.reconcile(games)
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return 0 if summary.get("status") == "ok" else 2
+
+
 def _add_library_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", default=None, help="Path to bridge.json")
     parser.add_argument("--data-dir", default=None, help="Override the data directory")
@@ -399,6 +483,21 @@ def build_parser() -> argparse.ArgumentParser:
     _add_library_args(refresh)
     refresh.add_argument("game_id")
     refresh.set_defaults(func=cmd_refresh)
+
+    apollo = sub.add_parser(
+        "configure-apollo",
+        help="Store Apollo web admin credentials securely and sync the game catalog",
+    )
+    apollo.add_argument("--config", default=None)
+    apollo.add_argument("--data-dir", default=None)
+    apollo.add_argument("--username", default=None)
+    apollo.add_argument("--apollo-url", default=None, help="Override the Apollo web URL")
+    apollo.add_argument("--no-sync", action="store_true", help="Only verify/save credentials")
+    apollo.set_defaults(func=cmd_configure_apollo)
+
+    sync = sub.add_parser("sync-apollo", help="Reconcile the catalog into Apollo now")
+    _add_library_args(sync)
+    sync.set_defaults(func=cmd_sync_apollo)
 
     return parser
 
