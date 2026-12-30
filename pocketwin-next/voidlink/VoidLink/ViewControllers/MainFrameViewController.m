@@ -3689,19 +3689,6 @@ static NSMutableSet* hostList;
     });
 }
 
-- (void)pocketwinConfirmPermissionsForHost:(TemporaryHost *)host {
-    if (host == nil || host != _selectedHost || !_pocketWinPreparing) return;
-    [[PocketWinVoidLink shared] pocketWinConfirmPairingPermissionsWithCompletion:^(BOOL granted, NSString * _Nullable permissionError) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (self->_selectedHost != host || !self->_pocketWinPreparing) return;
-            if (!granted) {
-                [self pocketwinFailWithMessage:(permissionError.length ? permissionError : @"Apollo did not grant launch permissions to this client.")];
-                return;
-            }
-            [self pocketwinFetchAppsAndLaunchForHost:host];
-        });
-    }];
-}
 
 - (void)pocketwinStartPairingOrAppListForHost:(TemporaryHost *)host {
     if (_selectedHost != host || !_pocketWinPreparing) return;
@@ -3730,10 +3717,11 @@ static NSMutableSet* hostList;
             NSString *message = appListResp.statusMessage.length ? appListResp.statusMessage : @"Apollo did not return an app list.";
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (host != self->_selectedHost || !self->_pocketWinPreparing) return;
+                NSString *failureMessage = message;
                 if (host.pairState == PairStatePaired && host.serverCert == nil) {
-                    message = @"Apollo rejected the saved pairing. Unpair this iPhone in Apollo, then try again.";
+                    failureMessage = @"Apollo rejected the saved pairing. Unpair this iPhone in Apollo, then try again.";
                 }
-                [self pocketwinFailWithMessage:message];
+                [self pocketwinFailWithMessage:failureMessage];
             });
             return;
         }
