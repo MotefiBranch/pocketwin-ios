@@ -84,6 +84,9 @@ def _app_payload(game: CatalogGame) -> dict[str, Any]:
         "elevated": False,
         "exclude-global-prep-cmd": True,
         "exclude-global-state-cmd": True,
+        # Create/use Apollo's SudoVDA virtual display for every PocketWin game
+        # so streams never capture or spawn on the PC's physical monitors.
+        "virtual-display": True,
     }
 
 
@@ -660,8 +663,12 @@ class ApolloCatalogSync:
 
 
 def _needs_update(before: dict, desired: dict) -> bool:
-    for key in ("name", "cmd", "working-dir"):
-        if str(before.get(key) or "") != str(desired.get(key) or ""):
+    for key, value in desired.items():
+        current = before.get(key)
+        if isinstance(value, bool):
+            if bool(current) != value:
+                return True
+        elif str(current or "") != str(value or ""):
             return True
     return False
 

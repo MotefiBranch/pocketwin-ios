@@ -116,6 +116,13 @@ def test_sync_adds_updates_and_deletes_only_managed_apps(tmp_path):
     assert "MANUAL-UUID" in fake.apps
     assert app_uuid_for_game("game-a") in fake.apps
     assert fake.apps[app_uuid_for_game("game-a")]["name"] == "Alpha"
+    assert fake.apps[app_uuid_for_game("game-a")]["virtual-display"] is True
+
+    # Entries synced before the virtual-display flag existed get upgraded.
+    fake.apps[app_uuid_for_game("game-a")].pop("virtual-display", None)
+    upgraded = sync.reconcile([game_a, game_b])
+    assert upgraded["updated"] == ["game-a"]
+    assert fake.apps[app_uuid_for_game("game-a")]["virtual-display"] is True
 
     # Rename/move game-b by using a different title and folder.
     renamed = make_game(tmp_path, "game-b", "Beta Remastered", folder="BetaMoved")

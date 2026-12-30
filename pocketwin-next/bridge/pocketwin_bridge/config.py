@@ -60,7 +60,7 @@ class BridgeConfig:
     apollo_http_port: int = 47989
     apollo_https_port: int = 47984
     apollo_public_host: str = ""
-    apollo_timeout_seconds: float = 8.0
+    apollo_timeout_seconds: float = 15.0
 
     @property
     def token_path(self) -> Path:
