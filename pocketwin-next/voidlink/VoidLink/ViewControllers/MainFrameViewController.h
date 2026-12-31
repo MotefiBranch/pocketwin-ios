@@ -71,5 +71,9 @@
                   httpsPort:(NSInteger)httpsPort
                     appUUID:(NSString *)appUUID
                     appName:(NSString *)appName;
+// Called by StreamFrameViewController once the stream screen is actually on
+// screen. Until then, a MainFrame viewDidAppear: during a PocketWin handoff is
+// the dismissal of the library overlay, not a return from the stream.
+- (void)pocketwinStreamFrameDidAppear;
 
 @end

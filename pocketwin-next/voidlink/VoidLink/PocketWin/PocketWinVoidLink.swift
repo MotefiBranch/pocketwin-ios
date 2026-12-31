@@ -42,6 +42,12 @@ final class PocketWinVoidLink: NSObject {
     private var hosting: UIViewController?
     private var apiObserver: AnyCancellable?
     private var overlayPresentRetries = 0
+    // While VoidLink's stream view is being pushed (and while it is on
+    // screen), the library overlay must stay dismissed. Dismissing the modal
+    // triggers MainFrame's viewDidAppear:, which would otherwise re-present
+    // the overlay on top of the loading stream controller.
+    private var streamHandoffActive = false
+    private var overlayPresentationGeneration = 0
 
     private override init() {
         super.init()
@@ -79,6 +85,7 @@ final class PocketWinVoidLink: NSObject {
     }
 
     private func presentOverlayIfNeeded() {
+        guard !streamHandoffActive else { return }
         guard let hosting, let mainFrame else { return }
         guard hosting.presentingViewController == nil else { return }
         let presenter: UIViewController = mainFrame.navigationController ?? mainFrame
@@ -99,14 +106,34 @@ final class PocketWinVoidLink: NSObject {
     }
 
     private func scheduleOverlayPresentationRetry() {
+        guard !streamHandoffActive else { return }
         guard overlayPresentRetries < 20 else { return }
         overlayPresentRetries += 1
+        let generation = overlayPresentationGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.presentOverlayIfNeeded()
+            guard let self, self.overlayPresentationGeneration == generation else { return }
+            self.presentOverlayIfNeeded()
         }
     }
 
     // MARK: - Stream handoff
+
+    /// Called by MainFrame before it dismisses the library overlay to push
+    /// VoidLink's stream view. Suppresses automatic overlay re-presentation
+    /// until MainFrame reports that the stream view has been popped.
+    @objc(pocketWinBeginStreamHandoff)
+    func beginStreamHandoff() {
+        streamHandoffActive = true
+        overlayPresentationGeneration += 1
+        overlayPresentRetries = 0
+    }
+
+    /// Called by MainFrame once it is back from the stream view and the
+    /// library overlay should be shown again.
+    @objc(pocketWinEndStreamHandoff)
+    func endStreamHandoff() {
+        streamHandoffActive = false
+    }
 
     private func streamReady(_ info: StreamConnectInfo) {
         guard let mainFrame else { return }
@@ -122,6 +149,12 @@ final class PocketWinVoidLink: NSObject {
     /// Dismiss the library overlay right before pushing VoidLink's stream view.
     @objc(pocketWinDismissOverlayForLaunch:)
     func dismissOverlayForLaunch(_ completion: @escaping () -> Void) {
+        // The modal dismissal makes MainFrame's viewDidAppear: run before the
+        // stream segue is pushed; keep the overlay suppressed until the stream
+        // returns.
+        streamHandoffActive = true
+        overlayPresentationGeneration += 1
+        overlayPresentRetries = 0
         guard let hosting, hosting.presentingViewController != nil else {
             completion()
             return

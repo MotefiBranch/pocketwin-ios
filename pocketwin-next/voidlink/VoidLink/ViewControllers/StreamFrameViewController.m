@@ -1128,6 +1128,7 @@ static __weak StreamFrameViewController *VLSharedStreamFrameViewController = nil
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
+    [_mainFrameViewcontroller pocketwinStreamFrameDidAppear];
     _viewJustLoaded = false;
     _deviceWindow = self.view.window;
 #if !TARGET_OS_TV

@@ -121,6 +121,18 @@ static NSArray<UIBarButtonItem *> *VLBarButtonItems(UIBarButtonItem *first, UIBa
     BOOL _pocketWinPreparing;
     NSString *_pocketWinAppUUID;
     NSString *_pocketWinAppName;
+    // True from the moment the library overlay is dismissed for a launch until
+    // the stream view is popped back to this controller. While the handoff is
+    // pending the overlay must not be re-presented (dismissing the modal makes
+    // viewDidAppear: run before the stream segue has pushed anything).
+    BOOL _pocketWinHandoffPending;
+    // True once prepareForSegue: has wired up a stream controller for the
+    // pending handoff.
+    BOOL _pocketWinStreamFramePushed;
+    // True once StreamFrameViewController reports that its view actually
+    // appeared. Until then, a viewDidAppear: while a handoff is pending is the
+    // overlay dismissal, not a return from the stream.
+    BOOL _pocketWinStreamFrameVisible;
 
     NSTimer *_foregroundHostUpdateTimer;
     
@@ -1816,6 +1828,9 @@ static NSMutableSet* hostList;
         streamFrameViewController = segue.destinationViewController;
         streamFrameViewController.mainFrameViewcontroller = self;
         streamFrameViewController.streamConfig = _streamConfig;
+        if (_pocketWinHandoffPending) {
+            _pocketWinStreamFramePushed = YES;
+        }
     }
     NSLog(@"streamVC seque... %lu %f",(uintptr_t)streamFrameViewController , CACurrentMediaTime());
 }
@@ -2870,7 +2885,14 @@ static NSMutableSet* hostList;
 // #if !TARGET_OS_TV
     
     [[self revealViewController] setPrimaryViewController:self];
-    self.revealViewController.isStreaming = false; // tell the revealViewController streaming is finished
+    // While a PocketWin launch is being handed off to the stream view, this
+    // viewDidAppear: is caused by dismissing the library overlay, not by
+    // returning from a stream. Keep isStreaming set so the handoff is intact.
+    BOOL pocketWinReturningFromStream = _pocketWinHandoffPending && _pocketWinStreamFrameVisible;
+    BOOL pocketWinLaunchDismissal = _pocketWinHandoffPending && !_pocketWinStreamFrameVisible;
+    if (!pocketWinLaunchDismissal) {
+        self.revealViewController.isStreaming = false; // tell the revealViewController streaming is finished
+    }
     [self.hostCollectionVC refreshVisibleHostCards];
     if (@available(iOS 13.0, *)) {
         if (ControllerNavigator.uiNavigationDelegate == self ||
@@ -2950,7 +2972,22 @@ static NSMutableSet* hostList;
     // complete. Calling this from viewWillAppear (while popping back from the
     // stream view) makes UIKit refuse the presentation and leaves the user
     // stuck on VoidLink's own UI.
-    [[PocketWinVoidLink shared] pocketWinMainFrameDidAppear];
+    if (!pocketWinLaunchDismissal) {
+        if (pocketWinReturningFromStream) {
+            // Back from the stream view: finish the handoff and show the library.
+            _pocketWinHandoffPending = NO;
+            _pocketWinStreamFramePushed = NO;
+            _pocketWinStreamFrameVisible = NO;
+            [[PocketWinVoidLink shared] pocketWinEndStreamHandoff];
+        }
+        [[PocketWinVoidLink shared] pocketWinMainFrameDidAppear];
+    }
+}
+
+- (void)pocketwinStreamFrameDidAppear {
+    if (_pocketWinHandoffPending) {
+        _pocketWinStreamFrameVisible = YES;
+    }
 }
 
 - (void)viewWillDisappear:(BOOL)animated{
@@ -3770,11 +3807,24 @@ static NSMutableSet* hostList;
             _pocketWinPreparing = NO;
             _pocketWinAppUUID = nil;
             _pocketWinAppName = nil;
+            _pocketWinHandoffPending = YES;
+            _pocketWinStreamFramePushed = NO;
+            _pocketWinStreamFrameVisible = NO;
+            [[PocketWinVoidLink shared] pocketWinBeginStreamHandoff];
             [[PocketWinVoidLink shared] pocketWinDismissOverlayForLaunch:^{
                 [[PocketWinVoidLink shared] pocketWinStreamLaunchHandedOff];
                 // Let the modal dismissal finish before the stream segue runs.
                 dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!self->_pocketWinHandoffPending || self->_pocketWinStreamFramePushed) return;
                     [self launchApp:launchTarget];
+                    if (!self->_pocketWinHandoffPending || self->_pocketWinStreamFramePushed) return;
+                    // The segue did not push a stream controller; restore the
+                    // library instead of leaving an empty screen.
+                    self->_pocketWinHandoffPending = NO;
+                    self->_pocketWinStreamFrameVisible = NO;
+                    [[PocketWinVoidLink shared] pocketWinEndStreamHandoff];
+                    [[PocketWinVoidLink shared] pocketWinMainFrameDidAppear];
+                    [[PocketWinVoidLink shared] pocketWinShowError:@"Could not open the stream view."];
                 });
             }];
         });
@@ -3786,6 +3836,12 @@ static NSMutableSet* hostList;
     _pocketWinPreparing = NO;
     _pocketWinAppUUID = nil;
     _pocketWinAppName = nil;
+    if (_pocketWinHandoffPending) {
+        _pocketWinHandoffPending = NO;
+        _pocketWinStreamFramePushed = NO;
+        _pocketWinStreamFrameVisible = NO;
+        [[PocketWinVoidLink shared] pocketWinEndStreamHandoff];
+    }
     [[PocketWinVoidLink shared] pocketWinShowError:message ?: @"Could not start the game."];
 }
 
