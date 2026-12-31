@@ -152,6 +152,23 @@ def build_stack(config: BridgeConfig, token: Optional[str] = None) -> Stack:
     )
 
 
+def _configure_file_logging(path: Path) -> None:
+    """Attach a UTF-8 log file (used when the bridge runs hidden via Task Scheduler)."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(path, encoding="utf-8")
+    except OSError as exc:
+        log.warning("Could not open log file %s: %s", path, exc)
+        return
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    )
+    root = logging.getLogger()
+    root.addHandler(handler)
+    if root.level > logging.INFO:
+        root.setLevel(logging.INFO)
+
+
 def _lan_addresses() -> list[str]:
     addresses: set[str] = set()
     try:
@@ -182,6 +199,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         config.host = args.host
     if args.api_port is not None:
         config.api_port = args.api_port
+    if getattr(args, "log_file", None):
+        _configure_file_logging(Path(args.log_file).expanduser())
 
     stack = build_stack(config)
     apollo = ApolloCatalogSync(
@@ -259,6 +278,45 @@ def cmd_serve(args: argparse.Namespace) -> int:
         stack.sessions.shutdown()
         server.stop()
         stack.metadata.shutdown()
+    return 0
+
+
+def cmd_wake(args: argparse.Namespace) -> int:
+    """Run the tiny always-on helper that starts the bridge task on demand."""
+    from .wake import WakeService, create_wake_server
+
+    config = load_config(getattr(args, "config", None))
+    if getattr(args, "data_dir", None):
+        config.data_dir = Path(args.data_dir).expanduser()
+    config.ensure_dirs()
+    if getattr(args, "log_file", None):
+        _configure_file_logging(Path(args.log_file).expanduser())
+    pairing_token = config.load_or_create_token()
+    bridge_port = args.bridge_port if args.bridge_port is not None else config.api_port
+    service = WakeService(
+        pairing_token,
+        host=args.host,
+        port=args.port,
+        bridge_api_port=bridge_port,
+        task_name=args.bridge_task,
+        wait_seconds=args.wait_seconds,
+    )
+    server = create_wake_server(service)
+    server.start_background()
+    log.info(
+        "PocketWin Next wake helper listening on %s:%s (task %s, bridge port %s)",
+        args.host,
+        server.server_address[1],
+        args.bridge_task,
+        bridge_port,
+    )
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()
     return 0
 
 
@@ -461,7 +519,22 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default=None)
     serve.add_argument("--api-port", type=int, default=None)
     serve.add_argument("--stream-port", type=int, default=None)
+    serve.add_argument("--log-file", default=None, help="Also write logs to this file")
     serve.set_defaults(func=cmd_serve)
+
+    wake = sub.add_parser(
+        "wake",
+        help="Run the tiny always-on helper that starts the bridge task when the phone asks",
+    )
+    wake.add_argument("--host", default="0.0.0.0")
+    wake.add_argument("--config", default=None, help="bridge.json (used for dataDir and the bridge API port)")
+    wake.add_argument("--port", type=int, default=9781)
+    wake.add_argument("--bridge-port", type=int, default=None, help="Main bridge API port to wait for (default: config apiPort or 9780)")
+    wake.add_argument("--bridge-task", default="PocketWinNextBridge", help="Scheduled task that starts the bridge")
+    wake.add_argument("--wait-seconds", type=float, default=20.0)
+    wake.add_argument("--data-dir", default=None)
+    wake.add_argument("--log-file", default=None, help="Also write logs to this file")
+    wake.set_defaults(func=cmd_wake)
 
     login = sub.add_parser("login-f95", help="Sign in to F95 and save an encrypted session")
     login.add_argument("--config", default=None)

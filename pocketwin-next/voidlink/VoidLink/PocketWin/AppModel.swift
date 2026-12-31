@@ -346,7 +346,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             defer { self.launchingGameID = nil }
             do {
-                let info = try await api.connectStream(gameID: game.id)
+                let info = try await self.connectStream(using: api, gameID: game.id)
                 self.connection = .online
                 self.onStreamReady?(info)
                 await self.refreshCatalog(using: api)
@@ -356,6 +356,53 @@ final class AppModel: ObservableObject {
                     message: Self.describe(error)
                 )
             }
+        }
+    }
+
+    /// Ask the main bridge to prepare the game. If the PC is reachable but the
+    /// main bridge is not running, wake it through the always-on helper first
+    /// and then retry the launch.
+    private func connectStream(using api: BridgeAPI, gameID: String) async throws -> StreamConnectInfo {
+        do {
+            return try await api.connectStream(gameID: gameID)
+        } catch let error as BridgeAPIError {
+            guard case .transport(_) = error else { throw error }
+            try await wakeBridge()
+        } catch {
+            throw error
+        }
+        var lastError: Error = BridgeAPIError.transport("The PC bridge did not start.")
+        for attempt in 0..<4 {
+            if attempt > 0 {
+                try await Task.sleep(nanoseconds: 800_000_000)
+            }
+            do {
+                return try await api.connectStream(gameID: gameID)
+            } catch let error as BridgeAPIError {
+                guard case .transport(_) = error else { throw error }
+                lastError = error
+            } catch {
+                throw error
+            }
+        }
+        throw lastError
+    }
+
+    private func wakeBridge() async throws {
+        guard let api else {
+            throw BridgeAPIError.transport("Connect to the PC bridge before launching a game.")
+        }
+        do {
+            _ = try await api.wakeBridge()
+        } catch let error as BridgeAPIError {
+            if case .transport(_) = error {
+                throw BridgeAPIError.transport(
+                    "Could not reach your PC. Make sure it is on and connected to the same Wi-Fi or Tailscale network, and that the PocketWin Next wake helper is installed on the PC."
+                )
+            }
+            throw error
+        } catch {
+            throw error
         }
     }
 

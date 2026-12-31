@@ -26,9 +26,13 @@ enum BridgeAPIError: LocalizedError {
 /// Stateless client for the PocketWin Next PC bridge. All endpoints except
 /// `/health` require the pairing token as a bearer credential.
 final class BridgeAPI: @unchecked Sendable {
+    /// The always-on PC wake helper listens next to the main bridge API port.
+    static let wakePort = 9781
+
     let baseURL: String
     private let token: String
     private let session: URLSession
+    private let wakeSession: URLSession
 
     init(baseURL: String, token: String) {
         self.baseURL = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -41,6 +45,16 @@ final class BridgeAPI: @unchecked Sendable {
         configuration.httpShouldSetCookies = false
         configuration.httpCookieAcceptPolicy = .never
         self.session = URLSession(configuration: configuration)
+        // Starting the bridge can take several seconds while the wake helper
+        // waits for its health check, so give that one request more time.
+        let wakeConfiguration = URLSessionConfiguration.ephemeral
+        wakeConfiguration.timeoutIntervalForRequest = 35
+        wakeConfiguration.timeoutIntervalForResource = 40
+        wakeConfiguration.waitsForConnectivity = false
+        wakeConfiguration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        wakeConfiguration.httpShouldSetCookies = false
+        wakeConfiguration.httpCookieAcceptPolicy = .never
+        self.wakeSession = URLSession(configuration: wakeConfiguration)
     }
 
     // MARK: - Public calls
@@ -91,6 +105,60 @@ final class BridgeAPI: @unchecked Sendable {
     func grantApolloClientPermissions() async throws -> ApolloPairResult {
         let body = try JSONEncoder().encode(ApolloPairRequest(pin: nil, wait: nil, grant: true))
         return try await send("POST", "/apollo/pair", body: body)
+    }
+
+    /// Ask the PC's always-on wake helper to start the main bridge when it is
+    /// not running. The helper answers only after the bridge health check
+    /// succeeds (or reports a timeout/registration error as a server error).
+    func wakeBridge() async throws -> WakeResult {
+        guard var wakeComponents = URLComponents(string: baseURL),
+              let host = wakeComponents.host, !host.isEmpty
+        else { throw BridgeAPIError.invalidAddress }
+        wakeComponents.scheme = "http"
+        wakeComponents.port = Self.wakePort
+        wakeComponents.path = "/wake"
+        wakeComponents.query = nil
+        wakeComponents.fragment = nil
+        guard let url = wakeComponents.url else { throw BridgeAPIError.invalidAddress }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 35
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await wakeSession.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError {
+            switch error.code {
+            case .cancelled:
+                throw CancellationError()
+            case .cannotConnectToHost, .cannotFindHost, .timedOut, .notConnectedToInternet,
+                 .networkConnectionLost, .dnsLookupFailed, .secureConnectionFailed:
+                throw BridgeAPIError.transport("The PC wake helper could not be reached.")
+            default:
+                throw BridgeAPIError.transport(error.localizedDescription)
+            }
+        } catch {
+            throw BridgeAPIError.transport(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw BridgeAPIError.transport("The PC wake helper response was not valid.")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw errorFrom(status: http.statusCode, body: data)
+        }
+        do {
+            return try JSONDecoder().decode(WakeResult.self, from: data)
+        } catch {
+            throw BridgeAPIError.decoding
+        }
     }
 
     func imageData(path: String) async throws -> Data {

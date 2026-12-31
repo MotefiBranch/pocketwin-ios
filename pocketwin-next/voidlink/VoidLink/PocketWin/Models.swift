@@ -241,6 +241,20 @@ struct BridgeHealth: Decodable {
     let streamProtocol: String?
 }
 
+/// Response of the PC wake helper's `POST /wake` (port 9781), which starts
+/// the main bridge when it is not running and waits until it answers.
+struct WakeResult: Decodable {
+    let ok: Bool
+    let alreadyRunning: Bool?
+    let started: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case alreadyRunning = "already_running"
+        case started
+    }
+}
+
 /// Response of `POST /games/<id>/stream/connect`: the game is launched (or
 /// already running) and its Apollo app entry is synced. VoidLink uses these
 /// fields to open its own host/stream flow directly.

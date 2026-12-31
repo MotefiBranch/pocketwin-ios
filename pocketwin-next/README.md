@@ -102,6 +102,28 @@ with a primary `.exe`. Crash handlers, uninstallers, redistributables and
 `_CommonRedist` are skipped. `games` adds individual executables. Game IDs are
 stable hashes of the executable path; the phone never sends file paths.
 
+### Start the bridge from the phone (Play while the bridge is off)
+
+The phone can start the main bridge when the PC is on but the bridge is not
+running. Register a small always-on wake helper (port `9781`, no GPU use and no
+catalog scan) and an on-demand bridge task once:
+
+```powershell
+cd pocketwin-next\bridge
+python tools\install_wake_tasks.py --root "G:\XLibrary"
+# or, if you use bridge.json:
+python tools\install_wake_tasks.py --config bridge.json
+```
+
+The helper starts at Windows logon (`PocketWinNextWake` task). Tapping **Play**
+in PocketWin tries the main bridge first; if nothing is listening, the phone
+calls the wake helper with the pairing token, which starts the hidden
+`PocketWinNextBridge` task and waits for the bridge API before the phone
+retries the launch. This requires the PC to be powered on and the Windows user
+signed in; sleeping PCs and fresh boots before sign-in are not woken. The wake
+helper shares the bridge's pairing token, so no extra token is needed. Remove
+both tasks with `python tools\install_wake_tasks.py --uninstall`.
+
 ### Configure Apollo (one-time, on the PC)
 
 Apollo's web admin username/password are needed so the bridge can sync the app
