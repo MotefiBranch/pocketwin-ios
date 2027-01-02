@@ -13,6 +13,7 @@ struct GameDetailView: View {
     private var metadata: GameMetadata? { app.metadata(for: game.id) }
     private var detailError: String? { app.metadataErrors[game.id] }
     private var isLaunching: Bool { app.launchingGameID == game.id }
+    private var isWakingPC: Bool { isLaunching && app.wakingBridge }
     private var isRefreshing: Bool { app.isRefreshing(game.id) || metadata?.refreshing == true }
 
     private var displayTitle: String {
@@ -180,8 +181,8 @@ struct GameDetailView: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.orange)
                 Text(metadata == nil
-                     ? "You're offline. Reconnect to your PC to load details and play."
-                     : "Showing saved details. Reconnect to your PC to refresh or play.")
+                     ? "PC bridge is off. Tap Play to wake it if your PC is on, or reconnect in Settings."
+                     : "Showing saved details. Tap Play to wake the bridge on your PC, or reconnect in Settings to refresh.")
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
@@ -208,7 +209,7 @@ struct GameDetailView: View {
                     } else {
                         Image(systemName: "play.fill")
                     }
-                    Text(isLaunching ? "Launching…" : "Play")
+                    Text(isWakingPC ? "Waking PC…" : (isLaunching ? "Launching…" : "Play"))
                 }
             }
             .buttonStyle(PrimaryButtonStyle(enabled: !isLaunching))

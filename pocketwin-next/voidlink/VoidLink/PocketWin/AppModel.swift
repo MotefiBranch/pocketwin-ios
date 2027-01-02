@@ -50,6 +50,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var baseURL: String = ""
     @Published private(set) var api: BridgeAPI?
     @Published private(set) var launchingGameID: String?
+    @Published private(set) var wakingBridge = false
     @Published var playAlert: PlayAlert?
 
     /// Called on the main actor once the bridge has prepared Apollo and the
@@ -367,6 +368,8 @@ final class AppModel: ObservableObject {
             return try await api.connectStream(gameID: gameID)
         } catch let error as BridgeAPIError {
             guard case .transport(_) = error else { throw error }
+            wakingBridge = true
+            defer { wakingBridge = false }
             try await wakeBridge()
         } catch {
             throw error

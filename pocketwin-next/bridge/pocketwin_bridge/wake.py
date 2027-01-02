@@ -113,7 +113,9 @@ class WakeService:
         # trigger the task twice or race the readiness probe.
         with self._wake_lock:
             if self.bridge_running():
+                log.info("Wake request: main bridge is already running")
                 return 200, {"ok": True, "already_running": True, "started": False}
+            log.info("Wake request: starting scheduled task %s", self.task_name)
             try:
                 started = bool(self._runner(self.task_name))
             except Exception as exc:
@@ -130,11 +132,20 @@ class WakeService:
                         ),
                     },
                 }
-            deadline = time.monotonic() + self.wait_seconds
+            started_at = time.monotonic()
+            deadline = started_at + self.wait_seconds
             while time.monotonic() < deadline:
                 if self.bridge_running():
+                    log.info(
+                        "Wake request: main bridge is healthy after %.1fs",
+                        time.monotonic() - started_at,
+                    )
                     return 200, {"ok": True, "already_running": False, "started": True}
                 time.sleep(self.poll_interval)
+            log.warning(
+                "Wake request: main bridge did not answer within %.1fs",
+                self.wait_seconds,
+            )
             return 504, {
                 "ok": False,
                 "error": {
